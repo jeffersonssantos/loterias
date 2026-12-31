@@ -4,10 +4,15 @@ import logging
 import os
 import secrets
 
-from flask import Flask, request, redirect, url_for, render_template_string, session, abort
+from flask import Flask, request, redirect, url_for, render_template, render_template_string, session, abort
 from markupsafe import escape
 
 from config_loterias import LOTERIAS
+from motor_combinatorio import (
+    MODALIDADES_FECHAMENTO, MAX_JOGOS, MAX_CENARIOS, MAX_INTERSECOES,
+    parametros_modalidade, desdobrar_completo, fechar_reduzido, verificar_matriz,
+)
+from motor_estatistico import probabilidade_hipergeometrica
 from loterias_core import (
     inicializar_banco,
     assinatura_dados,
@@ -331,6 +336,9 @@ BASE_HTML = """
         {% else %}
           <a href="{{ url_for('gerador') }}" class="{{ 'ativo' if request.path == url_for('gerador') else '' }}">Gerador</a>
           <a href="{{ url_for('gerador_estatistico') }}" class="{{ 'ativo' if request.path == url_for('gerador_estatistico') else '' }}">Gerador Estatístico</a>
+          {% if modalidade in modalidades_fechamento %}
+            <a href="{{ url_for('fechamento') }}" class="{{ 'ativo' if request.path == url_for('fechamento') else '' }}">Fechamentos</a>
+          {% endif %}
           {% if modalidade != 'maismilionaria' %}
             <a href="{{ url_for('backtest') }}" class="{{ 'ativo' if request.path == url_for('backtest') else '' }}">Backtest</a>
           {% endif %}
@@ -418,6 +426,7 @@ def render_pagina(titulo, conteudo_html, modalidade=None, modalidade_nome=""):
         modalidade=modalidade,
         modalidade_nome=modalidade_nome,
         icone=ICONE_MODALIDADE.get(modalidade, "🎲"),
+        modalidades_fechamento=MODALIDADES_FECHAMENTO,
     )
 
 
@@ -642,9 +651,17 @@ def pagina_sem_dados(cfg):
             <div class="titulo-card">Buscar pela API da Caixa</div>
             <div class="desc-card">Sincroniza resultados e salva no banco local.</div>
           </a>
+          {% if suporta_fechamento %}
+            <a class="card-clicavel" href="{{ url_for('fechamento') }}">
+              <div class="icone">🧩</div>
+              <div class="titulo-card">Fechamentos combinatórios</div>
+              <div class="desc-card">Geração e verificação sem depender do histórico.</div>
+            </a>
+          {% endif %}
         </div>
         """,
         nome=cfg["nome"],
+        suporta_fechamento=modalidade_atual() in MODALIDADES_FECHAMENTO,
         aviso=alerta("Nenhum sorteio foi carregado ainda para esta modalidade.", tipo="aviso"),
     )
     return render_pagina("Sem dados", conteudo, modalidade_atual(), cfg["nome"])
@@ -768,6 +785,8 @@ def menu():
         card("gerador", "🎲", "Gerador de Jogos", "Gere jogos aleatórios com filtros."),
         card("gerador_estatistico", "🧠", "Gerador Estatístico", "Sorteio ponderado por padrões históricos."),
     ]
+    if mod in MODALIDADES_FECHAMENTO:
+        ferramentas_itens.append(card("fechamento", "🧩", "Fechamentos", "Desdobramentos e cobertura combinatória exata."))
     if mod != "maismilionaria":
         ferramentas_itens.append(card("backtest", "📈", "Backtesting", "Compare seu jogo com a probabilidade teórica."))
     ferramentas_itens.append(card("buscar_concurso", "🔍", "Buscar Concurso", "Veja as dezenas de um concurso específico."))
@@ -1506,29 +1525,30 @@ def correlacao():
             par_html,
             p["coocorrencias"],
             f"{p['pct_concursos']:.1f}%",
+            f"{p['esperado']:.2f}",
             f"{p['lift']:.2f}",
         ))
 
     # A coluna com as bolinhas contém HTML, então montamos a tabela manualmente
     # (a função `tabela()` escapa todo o conteúdo, o que quebraria o HTML das bolinhas).
     linhas_html = "".join(
-        f"<tr><td>{par}</td><td>{coo}</td><td>{pct}</td><td>{lift}</td></tr>"
-        for par, coo, pct, lift in linhas_tabela
-    ) or '<tr><td colspan="4" class="sub">Sem dados suficientes.</td></tr>'
+        f"<tr><td>{par}</td><td>{coo}</td><td>{pct}</td><td>{esperado}</td><td>{lift}</td></tr>"
+        for par, coo, pct, esperado, lift in linhas_tabela
+    ) or '<tr><td colspan="5" class="sub">Sem dados suficientes.</td></tr>'
     tabela_html = f"""
       <div class="tabela-wrap"><table class="tabela-dados">
-        <thead><tr><th>Par</th><th>Vezes juntos</th><th>% dos concursos</th><th>Força (lift)</th></tr></thead>
+        <thead><tr><th>Par</th><th>Vezes juntos</th><th>% dos sorteios</th><th>Esperado</th><th>Razão observado/esperado</th></tr></thead>
         <tbody>{linhas_html}</tbody>
       </table></div>
     """
 
     conteudo = f"""
       <h2>Correlação entre Números – {escape(cfg['nome'])}</h2>
-      <p class="sub">Baseado em {total} concursos.</p>
+      <p class="sub">Baseado em {total} sorteios.</p>
       {aviso_html}
       {tabela_html}
       <p class="sub" style="margin-top:12px;">
-        Lift utiliza o produto das frequências individuais como referência. Em sorteios sem reposição, 1,0 não é a referência de um sorteio uniforme; a calibração estatística ainda será revisada.
+        A razão usa a referência uniforme sem reposição: K(K−1)/[N(N−1)]. O valor 1,0 significa igualdade com a frequência teórica; valores extremos podem ocorrer por acaso.
       </p>
     """
     return render_pagina("Correlação", conteudo, modalidade_atual(), cfg["nome"])
@@ -1780,6 +1800,60 @@ def atualizar_api_todas():
     return render_pagina("Atualizar Todas", conteudo, mod_atual, nome_atual)
 
 
+@app.route("/fechamento", methods=["GET", "POST"])
+def fechamento():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_FECHAMENTO:
+        return pagina_nao_disponivel(cfg, "A primeira versão do motor contempla Lotofácil, Mega-Sena, Quina e Dupla-Sena. As demais modalidades exigem regras próprias.")
+
+    valores = {"universo": "", "dezenas": str(cfg["aposta_min"]),
+               "condicao": str(cfg["qtd_dezenas_sorteio"]),
+               "acertos": str(min(cfg["faixas_premio"])),
+               "multiplicidade": "1", "limite": str(MAX_JOGOS), "matriz": ""}
+    p = resultado = erro = prob_condicao = None
+    if request.method == "POST":
+        valores.update({chave: request.form.get(chave, padrao).strip()
+                        for chave, padrao in valores.items()})
+        try:
+            if len(valores["universo"]) > 450 or len(valores["matriz"]) > 62000:
+                raise ValueError("Entrada excede o tamanho permitido.")
+            universo = [int(n) for n in valores["universo"].split()]
+            p = parametros_modalidade(mod, universo, int(valores["dezenas"]),
+                                      int(valores["condicao"]), int(valores["acertos"]),
+                                      int(valores["multiplicidade"]))
+            N = cfg["max_numero"] - cfg.get("min_numero", 1) + 1
+            K = cfg["qtd_dezenas_sorteio"]
+            prob_condicao = f"{100 * sum(probabilidade_hipergeometrica(N, K, len(p.universo), k) for k in range(p.condicao, min(K, len(p.universo)) + 1)):.6g}%"
+            acao = request.form.get("acao")
+            if acao == "completo":
+                resultado = desdobrar_completo(p, int(valores["limite"]))
+            elif acao == "reduzido":
+                resultado = fechar_reduzido(p, int(valores["limite"]))
+            elif acao == "verificar":
+                if not valores["matriz"]:
+                    raise ValueError("Informe pelo menos um bilhete para verificar.")
+                jogos = [[int(n) for n in linha.split()] for linha in valores["matriz"].splitlines() if linha.strip()]
+                resultado = verificar_matriz(p, jogos)
+            elif acao != "dimensionar":
+                raise ValueError("Operação de fechamento desconhecida.")
+            if resultado is not None:
+                valores["matriz"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
+        except ValueError as exc:
+            erro = str(exc)
+    conteudo = render_template("fechamento.html", nome=cfg["nome"], valores=valores,
+                               minimo=cfg.get("min_numero", 1), maximo=cfg["max_numero"],
+                               aposta_min=cfg["aposta_min"], aposta_max=cfg["aposta_max"],
+                               sorteadas=cfg["qtd_dezenas_sorteio"], duplasena=mod == "duplasena",
+                               p=p, prob_condicao=prob_condicao, resultado=resultado, erro=erro,
+                               max_jogos=MAX_JOGOS, max_cenarios=MAX_CENARIOS,
+                               max_intersecoes=MAX_INTERSECOES)
+    return render_pagina("Fechamentos", conteudo, mod, cfg["nome"])
+
+
 @app.route("/gerador", methods=["GET", "POST"])
 def gerador():
     """
@@ -1803,7 +1877,7 @@ def gerador():
         "soma_max": "",
         "pares_min": "",
         "pares_max": "",
-        "evitar_repetidos": "on",
+        "evitar_repetidos": "",
     }
 
     if request.method == "POST":
@@ -1924,7 +1998,7 @@ def gerador_estatistico():
         "estrategia": "equilibrado",
         "soma_min": "",
         "soma_max": "",
-        "evitar_repetidos": "on",
+        "evitar_repetidos": "",
     }
 
     if request.method == "POST":
@@ -2095,7 +2169,7 @@ def backtest():
             resultado_html = (
                 f'<h3 style="margin-top:0;">Seu jogo</h3>{bolinhas_com_copiar(sorted(numeros))}'
                 + alerta(
-                    f"Simulando contra {back['total_concursos']} concursos. Cada sorteio é independente — "
+                    f"Avaliando {back['total_sorteios']} sorteios em {back['total_concursos']} concursos. Cada sorteio é independente — "
                     "isto NÃO prevê o futuro. Serve para checar se seu jogo se saiu dentro, acima ou "
                     "abaixo do esperado pelo puro acaso.",
                     tipo="info",
@@ -2150,8 +2224,8 @@ def repeticao_consecutiva():
 
     conteudo = f"""
       <h2>Repetição entre Concursos Consecutivos – {escape(cfg['nome'])}</h2>
-      <p class="sub">Quantos números de cada concurso também saíram no concurso imediatamente anterior.</p>
-      {stat_grid([(info['pares_analisados'], 'Pares de concursos analisados'), (f"{info['media']:.2f}", 'Média de repetições')])}
+      <p class="sub">Quantos números se repetiram entre concursos adjacentes. Na Dupla-Sena, o primeiro e o segundo sorteios são comparados separadamente com suas contrapartes no concurso anterior.</p>
+      {stat_grid([(info['pares_analisados'], 'Pares de sorteios analisados'), (f"{info['media']:.2f}", 'Média observada'), (f"{info['media_teorica']:.2f}", 'Média teórica'), (info['transicoes_ignoradas'], 'Transições com lacuna ignoradas')])}
       {grafico}
       {tabela_html}
     """
@@ -2174,7 +2248,7 @@ def qui_quadrado():
 
     p_valor = info["p_valor"]
     if p_valor is None:
-        interpretacao = "Não foi possível calcular o p-valor."
+        interpretacao = "A amostra ainda é pequena para apresentar o p-valor assintótico."
         tipo_alerta = "aviso"
     elif p_valor < 0.05:
         interpretacao = (
@@ -2186,9 +2260,7 @@ def qui_quadrado():
         tipo_alerta = "aviso"
     else:
         interpretacao = (
-            f"p-valor = {p_valor:.4f} (maior que 0,05). Os dados são estatisticamente compatíveis com um "
-            "sorteio uniforme — não há evidência de viés na distribuição dos números. Isto é o esperado "
-            "para uma loteria justa."
+            f"p-valor = {p_valor:.4f} (maior ou igual a 0,05). O teste não rejeita a hipótese de uniformidade marginal. Isso não prova aleatoriedade ou ausência de viés."
         )
         tipo_alerta = "sucesso"
 
@@ -2202,10 +2274,11 @@ def qui_quadrado():
 
     conteudo = f"""
       <h2>Teste Qui-Quadrado de Aderência – {escape(cfg['nome'])}</h2>
-      {alerta("Análise experimental: o p-valor ainda não foi calibrado para sorteios sem reposição. Não use a interpretação como evidência de viés.", tipo="aviso")}
+      {alerta("Estatística corrigida pela covariância de sorteios sem reposição. O p-valor é assintótico e pressupõe sorteios uniformes e independentes. Trata-se de análise exploratória; lacunas ou seleção de resultados podem distorcer a interpretação.", tipo="aviso")}
       <p class="sub">Testa se a frequência observada de cada número é compatível com um sorteio uniforme.</p>
       {stat_grid([
-          (f"{info['qui_quadrado']:.2f}", "Estatística qui-quadrado"),
+          (f"{info['qui_quadrado']:.2f}", "Qui-quadrado corrigido"),
+          (f"{info['fator_correcao']:.4f}", "Fator de correção"),
           (info["graus_liberdade"], "Graus de liberdade"),
           (f"{p_valor:.4f}" if p_valor is not None else "—", "p-valor"),
           (f"{info['esperado_por_numero']:.1f}", "Esperado por número"),

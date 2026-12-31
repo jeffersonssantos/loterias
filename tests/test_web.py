@@ -75,6 +75,56 @@ class WebTest(unittest.TestCase):
         self.assertNotIn("Excel", resposta)
         self.assertNotIn(".xlsx", resposta)
 
+    def test_fechamento_sem_historico_e_csrf(self):
+        self.client.get("/set/megasena")
+        menu = self.client.get("/menu").get_data(as_text=True)
+        self.assertIn("Fechamentos combinatórios", menu)
+        response = self.client.get("/fechamento")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Desdobrar completo", response.get_data(as_text=True))
+        self.assertEqual(self.client.post("/fechamento", data={"acao": "reduzido"}).status_code, 400)
+        self.client.get("/set/supersete")
+        self.assertIn("Não disponível", self.client.get("/fechamento").get_data(as_text=True))
+
+    def test_fechamento_gera_verifica_e_recusa_duplicatas(self):
+        import re
+        from html import unescape
+        self.client.get("/set/megasena")
+        self.client.get("/fechamento")
+        with self.client.session_transaction() as sess:
+            token = sess["_csrf"]
+        form = {"_csrf": token, "universo": "1 2 3 4 5 6 7", "dezenas": "6",
+                "condicao": "6", "acertos": "5", "multiplicidade": "1", "limite": "10"}
+        r = self.client.post("/fechamento", data={**form, "acao": "reduzido"})
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("Cobertura integral da condição especificada", html)
+        self.assertIn("100.000000%", html)
+        matriz = unescape(re.search(r'<textarea id="matriz"[^>]*>(.*?)</textarea>', html, re.S).group(1))
+        self.assertEqual(len(matriz.splitlines()), 1)
+        r = self.client.post("/fechamento", data={**form, "acao":"verificar", "matriz": matriz})
+        self.assertIn("Cobertura integral", r.get_data(as_text=True))
+        r = self.client.post("/fechamento", data={**form, "acao":"verificar", "matriz": matriz + "\n" + matriz})
+        self.assertIn("bilhete duplicado", r.get_data(as_text=True))
+        r = self.client.post("/fechamento", data={**form, "acao":"reduzido", "acertos":"6", "limite":"1"})
+        self.assertIn("Cobertura parcial", r.get_data(as_text=True))
+        r = self.client.post("/fechamento", data={**form, "acao":"completo"})
+        self.assertIn("Todas as combinações enumeradas", r.get_data(as_text=True))
+
+    def test_fechamento_dimensiona_problema_grande_sem_executar(self):
+        self.client.get("/set/lotofacil")
+        self.client.get("/fechamento")
+        with self.client.session_transaction() as sess:
+            token = sess["_csrf"]
+        form = {"_csrf": token, "universo": " ".join(map(str, range(1,26))), "dezenas": "15",
+                "condicao": "15", "acertos": "14", "multiplicidade": "1", "limite": "1000"}
+        r = self.client.post("/fechamento", data={**form, "acao": "dimensionar"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("3268760", r.get_data(as_text=True))
+        self.assertNotIn("Relatório de cobertura exata", r.get_data(as_text=True))
+        r = self.client.post("/fechamento", data={**form, "acao": "reduzido"})
+        self.assertIn("acima do limite", r.get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()
