@@ -15,6 +15,8 @@ from collections import Counter
 from itertools import combinations
 
 from config_loterias import LOTERIAS
+from motor_estatistico import (probabilidade_hipergeometrica, probabilidade_coocorrencia,
+                               teste_uniformidade_sem_reposicao)
 
 from validacao_sorteios import SorteioInvalido, concurso_valido, data_valida, validar_sorteio
 
@@ -586,60 +588,33 @@ def analise_atraso_numeros(modalidade):
 
 
 def analise_correlacao_numeros(modalidade, top_n=20):
-    """
-    Calcula, para cada par de números possível, quantas vezes eles
-    saíram JUNTOS no mesmo concurso, e um indicador de força chamado
-    "lift": o quanto essa co-ocorrência observada é maior (ou menor) do
-    que seria esperado se os números saíssem de forma totalmente
-    independente um do outro.
-
-    lift = 1.0  -> a dupla aparece junto exatamente como o acaso preveria
-    lift > 1.0  -> a dupla aparece junto MAIS do que o esperado pelo acaso
-    lift < 1.0  -> a dupla aparece junto MENOS do que o esperado pelo acaso
-
-    IMPORTANTE (honestidade estatística): mesmo pares com lift alto não
-    indicam nenhuma tendência real do sorteio — cada concurso é
-    independente dos anteriores. Com muitos pares possíveis, é esperado
-    que alguns tenham lift alto só por acaso (assim como jogar uma moeda
-    várias vezes vai eventualmente dar 5 caras seguidas). Esta análise é
-    exploratória/descritiva, não preditiva.
-
-    Retorna {"pares": [...], "total_concursos": N}, com "pares" contendo
-    até `top_n` itens ordenados pela quantidade de co-ocorrências,
-    cada um: {"a": int, "b": int, "coocorrencias": int,
-              "pct_concursos": float, "lift": float}.
-    """
+    """Compara coocorrência à referência uniforme sem reposição."""
+    if modalidade == "supersete":
+        raise ValueError("Super Sete exige um modelo por coluna.")
+    cfg = LOTERIAS[modalidade]
+    N = cfg["max_numero"] - cfg.get("min_numero", 1) + 1
+    K = cfg["qtd_dezenas_sorteio"]
+    esperado = probabilidade_coocorrencia(N, K)
     contagem_pares = Counter()
-    contagem_individual = Counter()
     total = 0
-
     for _, _, bolas in iterar_sorteios(modalidade):
         total += 1
-        contagem_individual.update(bolas)
-        for a, b in combinations(sorted(bolas), 2):
-            contagem_pares[(a, b)] += 1
-
-    if total == 0:
-        return {"pares": [], "total_concursos": 0}
+        contagem_pares.update(combinations(sorted(bolas), 2))
+    if not total:
+        return {"pares": [], "total_concursos": 0, "probabilidade_teorica": esperado}
 
     resultados = []
     for (a, b), cnt in contagem_pares.items():
         pct = cnt / total
-        p_a = contagem_individual[a] / total
-        p_b = contagem_individual[b] / total
-        esperado = p_a * p_b
-        lift = (pct / esperado) if esperado > 0 else 0.0
         resultados.append({
-            "a": a,
-            "b": b,
-            "coocorrencias": cnt,
+            "a": a, "b": b, "coocorrencias": cnt,
             "pct_concursos": pct * 100,
-            "lift": lift,
+            "esperado": esperado * total,
+            "lift": pct / esperado if esperado else 0.0,
         })
-
-    resultados.sort(key=lambda x: -x["coocorrencias"])
-
-    return {"pares": resultados[:top_n], "total_concursos": total}
+    resultados.sort(key=lambda x: (-x["coocorrencias"], x["a"], x["b"]))
+    return {"pares": resultados[:top_n], "total_concursos": total,
+            "probabilidade_teorica": esperado}
 
 
 def analise_quadrantes(modalidade):
@@ -727,106 +702,59 @@ def analise_combinacoes_repetidas(modalidade):
 
 
 def analise_repeticao_consecutiva(modalidade):
+    """Compara concursos adjacentes, sem atravessar lacunas do histórico.
+
+    Na Dupla-Sena, compara o mesmo número de sorteio (1º com 1º e 2º
+    com 2º) de concursos consecutivos, nunca dois sorteios do mesmo concurso.
     """
-    Compara cada concurso com o IMEDIATAMENTE ANTERIOR (em ordem
-    cronológica pelo número do concurso) e conta quantos números se
-    repetem de um para o outro. Muito usada por apostadores para decidir
-    se repetem ou não números do jogo anterior.
-
-    Retorna {"dist": Counter(qtd_repetidos -> qtd_pares),
-             "pares_analisados": int, "media": float}.
-    """
-    sorteios = list(iterar_sorteios(modalidade))
-
-    def chave_ordenacao(item):
-        concurso = item[0]
-        try:
-            return (0, int(concurso))
-        except (TypeError, ValueError):
-            return (1, concurso)
-
-    sorteios.sort(key=chave_ordenacao)
-
+    if modalidade == "supersete":
+        raise ValueError("Super Sete exige um modelo por coluna.")
+    anteriores = {}
     dist = Counter()
-    pares_analisados = 0
-    total_repeticoes = 0
-
-    for i in range(1, len(sorteios)):
-        anterior = set(sorteios[i - 1][2])
-        atual = set(sorteios[i][2])
-        repetidos = len(anterior & atual)
-        dist[repetidos] += 1
-        pares_analisados += 1
-        total_repeticoes += repetidos
-
-    media = (total_repeticoes / pares_analisados) if pares_analisados else 0.0
-    return {"dist": dist, "pares_analisados": pares_analisados, "media": media}
-
-
-def _normal_cdf(x):
-    """CDF da normal padrão, usando a função erro (math.erf)."""
-    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+    ignorados = 0
+    for concurso, _, bolas, rotulo, _ in iterar_sorteios_completo(modalidade):
+        n = int(concurso)
+        atual = set(bolas)
+        anterior = anteriores.get(rotulo)
+        if anterior is not None:
+            if n == anterior[0] + 1:
+                dist[len(atual & anterior[1])] += 1
+            else:
+                ignorados += 1
+        anteriores[rotulo] = (n, atual)
+    pares = sum(dist.values())
+    media = sum(k * v for k, v in dist.items()) / pares if pares else 0.0
+    cfg = LOTERIAS[modalidade]
+    N = cfg["max_numero"] - cfg.get("min_numero", 1) + 1
+    K = cfg["qtd_dezenas_sorteio"]
+    return {"dist": dist, "pares_analisados": pares, "media": media,
+            "transicoes_ignoradas": ignorados, "media_teorica": K * K / N}
 
 
 def teste_qui_quadrado_uniformidade(modalidade):
-    """
-    Teste de aderência qui-quadrado: verifica se a frequência OBSERVADA
-    de cada número é estatisticamente compatível com a frequência
-    ESPERADA se o sorteio fosse perfeitamente uniforme (cada número com
-    a mesma chance).
-
-    O p-valor é calculado com a aproximação de Wilson-Hilferty para a
-    distribuição qui-quadrado (evita depender de bibliotecas pesadas
-    como scipy só para isso; a aproximação é excelente para os graus de
-    liberdade típicos aqui, ≥20).
-
-    Interpretação: p-valor baixo (< 0.05, convenção usual) sugeriria que
-    a distribuição observada foge do que se espera de um sorteio
-    uniforme — o que seria evidência de viés. p-valor alto é o esperado
-    e ESPERADO para uma loteria justa; não significa "número quente vai
-    continuar quente", só que os dados são compatíveis com aleatoriedade.
-
-    Retorna None se não houver concursos suficientes.
-    """
+    """Teste marginal assintótico ajustado à amostragem sem reposição."""
+    if modalidade == "supersete":
+        raise ValueError("Super Sete exige um modelo por coluna.")
     cfg = LOTERIAS[modalidade]
-    min_num = cfg.get("min_numero", 1)
-    max_num = cfg["max_numero"]
-    total_sorteios = contar_sorteios(modalidade)
-    if total_sorteios == 0:
+    minimo, maximo = cfg.get("min_numero", 1), cfg["max_numero"]
+    freq = Counter()
+    total = 0
+    # Uma única leitura: o total e as frequências correspondem ao mesmo snapshot.
+    for _, _, bolas in iterar_sorteios(modalidade):
+        total += 1
+        freq.update(bolas)
+    numeros = range(minimo, maximo + 1)
+    resultado = teste_uniformidade_sem_reposicao(
+        [freq[n] for n in numeros], total, cfg["qtd_dezenas_sorteio"])
+    if resultado is None:
         return None
-
-    K = cfg["qtd_dezenas_sorteio"]
-    N_numeros = max_num - min_num + 1
-    esperado = total_sorteios * K / N_numeros
-
-    freq = analise_frequencia_numeros(modalidade)
-
-    qui_quadrado = 0.0
-    detalhes = []
-    for n in range(min_num, max_num + 1):
-        obs = freq.get(n, 0)
-        contrib = ((obs - esperado) ** 2) / esperado if esperado > 0 else 0.0
-        qui_quadrado += contrib
-        detalhes.append({"numero": n, "observado": obs, "esperado": esperado, "contribuicao": contrib})
-
-    graus_liberdade = N_numeros - 1
-    p_valor = None
-    if graus_liberdade > 0 and qui_quadrado >= 0:
-        termo = (qui_quadrado / graus_liberdade) ** (1 / 3)
-        z = (termo - (1 - 2 / (9 * graus_liberdade))) / math.sqrt(2 / (9 * graus_liberdade))
-        p_valor = 1 - _normal_cdf(z)
-        p_valor = max(0.0, min(1.0, p_valor))
-
+    contribuicoes = resultado.pop("contribuicoes")
+    detalhes = [{"numero": n, "observado": freq[n],
+                 "esperado": resultado["esperado_por_numero"], "contribuicao": contrib}
+                for n, contrib in zip(numeros, contribuicoes)]
     detalhes.sort(key=lambda d: -d["contribuicao"])
-
-    return {
-        "qui_quadrado": qui_quadrado,
-        "graus_liberdade": graus_liberdade,
-        "p_valor": p_valor,
-        "esperado_por_numero": esperado,
-        "total_sorteios": total_sorteios,
-        "top_desvios": detalhes[:10],
-    }
+    resultado["top_desvios"] = detalhes[:10]
+    return resultado
 
 
 def _eh_primo(n):
@@ -1180,7 +1108,7 @@ def gerar_jogos(
     soma_max=None,
     pares_min=None,
     pares_max=None,
-    evitar_ja_sorteados=True,
+    evitar_ja_sorteados=False,
     max_tentativas=50_000,
 ):
     """
@@ -1309,7 +1237,7 @@ def gerar_jogos_estatistico(
     estrategia="equilibrado",
     soma_min=None,
     soma_max=None,
-    evitar_ja_sorteados=True,
+    evitar_ja_sorteados=False,
     max_tentativas=50_000,
 ):
     """
@@ -1405,52 +1333,35 @@ def gerar_jogos_estatistico(
 # Isso serve para checar, de forma honesta, se o seu jogo se saiu melhor,
 # pior ou dentro do esperado pelo acaso — nunca para prever o futuro.
 
-def probabilidade_hipergeometrica(N, K, n, k):
-    """
-    P(X = k) para uma distribuição hipergeométrica:
-      N = tamanho da população (quantos números existem no total)
-      K = quantos são "sucesso" na população (quantos são sorteados)
-      n = tamanho da amostra (quantos números o jogador escolheu)
-      k = quantos "sucessos" queremos na amostra (quantos ele acertou)
-    """
-    if k < 0 or k > n or k > K or (n - k) > (N - K):
-        return 0.0
-    return (math.comb(K, k) * math.comb(N - K, n - k)) / math.comb(N, n)
-
-
 def analise_backtest(modalidade, numeros_escolhidos):
-    """
-    Simula `numeros_escolhidos` contra todo o histórico de sorteios e
-    compara, para cada faixa de premiação, a frequência OBSERVADA com a
-    probabilidade TEÓRICA esperada pelo acaso.
-
-    Retorna {"linhas": [...], "total_concursos": int}, onde cada linha:
-      {"acertos": k, "vezes_historico": int, "pct_historico": float,
-       "probabilidade_teorica": float}
-    """
+    """Avaliação retrospectiva de jogo fixo (não backtest temporal de estratégia)."""
+    if modalidade in ("supersete", "maismilionaria"):
+        raise ValueError("Avaliação de jogo fixo ainda não cobre esta estrutura.")
     cfg = LOTERIAS[modalidade]
-    min_num = cfg.get("min_numero", 1)
-    max_num = cfg["max_numero"]
-    N = max_num - min_num + 1
+    minimo, maximo = cfg.get("min_numero", 1), cfg["max_numero"]
+    N = maximo - minimo + 1
     K = cfg["qtd_dezenas_sorteio"]
-    n = len(numeros_escolhidos)
-
-    resultados_historicos = buscar_acertos(modalidade, numeros_escolhidos)
-    total_concursos = sum(len(v) for v in resultados_historicos.values())
-    # buscar_acertos só guarda as faixas premiadas; para o backtest
-    # precisamos do total de concursos analisados, não só os premiados.
-    total_concursos = contar_sorteios(modalidade)
-
+    numeros = tuple(numeros_escolhidos)
+    if (any(type(n) is not int or not minimo <= n <= maximo for n in numeros)
+            or len(set(numeros)) != len(numeros)
+            or not cfg["aposta_min"] <= len(numeros) <= cfg["aposta_max"]):
+        raise ValueError("Jogo inválido para a modalidade.")
+    escolhidos = set(numeros)
+    freq = Counter()
+    ids_concursos = set()
+    total_sorteios = 0
+    for concurso, _, bolas in iterar_sorteios(modalidade):
+        total_sorteios += 1
+        ids_concursos.add(concurso)
+        freq[len(escolhidos.intersection(bolas))] += 1
     linhas = []
     for k in sorted(cfg["faixas_premio"]):
-        vezes = len(resultados_historicos.get(k, []))
-        pct_historico = (vezes / total_concursos * 100) if total_concursos else 0.0
-        prob_teorica = probabilidade_hipergeometrica(N, K, n, k) * 100
+        vezes = freq[k]
         linhas.append({
             "acertos": k,
             "vezes_historico": vezes,
-            "pct_historico": pct_historico,
-            "probabilidade_teorica": prob_teorica,
+            "pct_historico": vezes / total_sorteios * 100 if total_sorteios else 0.0,
+            "probabilidade_teorica": probabilidade_hipergeometrica(N, K, len(numeros), k) * 100,
         })
-
-    return {"linhas": linhas, "total_concursos": total_concursos}
+    return {"linhas": linhas, "total_sorteios": total_sorteios,
+            "total_concursos": len(ids_concursos)}

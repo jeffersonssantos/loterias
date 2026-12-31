@@ -89,6 +89,59 @@ Para operações demoradas, use o terminal.
   quando restam pendências ou falhas e 130 quando interrompida. O modo
   `--status` retorna 0 quando a consulta local é bem-sucedida.
 
+## Motor de fechamentos combinatórios
+
+Selecione Lotofácil, Mega-Sena, Quina ou Dupla-Sena e abra **Fechamentos**
+no menu. Esta ferramenta funciona inclusive sem histórico local; não usa a
+API para gerar ou validar matrizes.
+
+- **Dimensionar:** calcula o número de combinações e cenários, o limite
+  inferior matemático de bilhetes e a probabilidade da condição em um
+  modelo uniforme.
+- **Desdobrar completo:** enumera todas as combinações do tamanho escolhido.
+  Se exceder o limite, não gera uma matriz truncada.
+- **Gerar reduzido:** busca uma cobertura múltipla com greedy determinístico,
+  retira bilhetes redundantes quando há cobertura integral e verifica todos
+  os cenários de maneira independente. Não promete o tamanho mínimo global.
+- **Verificar matriz:** recebe bilhetes distintos, um por linha, e devolve
+  cobertura exata, cenários descobertos, distribuição dos melhores acertos
+  e menor multiplicidade da meta. Bilhetes inválidos ou duplicados são rejeitados.
+
+Defina um universo U de dezenas, tamanho k do bilhete, condição c, meta g
+e multiplicidade m. A cobertura é integral se, para C(v,c) cenários de c
+dezenas do universo (v = |U|), houver pelo menos m bilhetes distintos com
+interseção de pelo menos g dezenas em **cada** cenário. Por monotonicidade,
+isso é suficiente quando ao menos c dezenas do resultado estiverem no
+universo escolhido. Na Dupla-Sena, a condição vale por sorteio. Cobertura
+parcial não é garantia de acerto, e nenhuma cobertura equivale a garantia
+de prêmio, probabilidade de lucro ou recomendação de apostas.
+
+O limite inferior de contagem considera o máximo de cenários que um único
+bilhete pode cobrir. Só é possível declarar tamanho mínimo comprovado se
+uma matriz integral atingir essa cota inferior. Limites de execução local:
+1.000 bilhetes, 20.000 candidatos, 20.000 cenários, 6 milhões de
+interseções por verificação/busca e 6 milhões de avaliações greedy. Os
+limites são rejeitados ou sinalizados como busca parcial; não se confunde
+uma estimativa com cobertura exata. As matrizes podem ser copiadas do campo
+de texto; salvamento e gerenciador de perfis ficam para outra fase.
+
+## Revisão matemática
+
+A matemática sem acesso ao banco foi separada em
+`motor_estatistico.py`; o motor combinatório está em
+`motor_combinatorio.py`. O projeto continua sem dependências de cálculo
+externas. O teste marginal usa a estatística de Pearson multiplicada por
+(N-1)/(N-K), compensando a covariância negativa de uma amostra uniforme
+sem reposição de K dezenas dentre N. O p-valor usa a cauda qui-quadrado
+assintótica com N-1 graus de liberdade; é omitido se as contagens esperadas
+de ocorrências ou não ocorrências forem menores que 5. O indicador de pares
+é a razão entre a coocorrência observada e K(K-1)/(N(N-1)).
+A repetição consecutiva não atravessa lacunas e compara o mesmo sorteio
+da Dupla-Sena em concursos adjacentes. A avaliação fixa usa o mesmo
+snapshot para o numerador e denominador e distingue sorteios de concursos.
+Excluir combinações já sorteadas é uma escolha opcional, desativada por
+padrão porque não melhora a probabilidade teórica.
+
 ## Segurança e configuração
 
 - `LOTERIAS_SECRET_KEY`: opcional para uso local; configure uma chave aleatória
@@ -117,6 +170,11 @@ modificam o banco de trabalho nem dependem de chamadas externas.
 - A conferência de apostas múltiplas ainda não calcula multiplicidade de
   prêmios, e Time do Coração, Mês da Sorte e geradores completos de modalidades
   especiais ainda não estão implementados.
-- A calibração do teste qui-quadrado, a referência de lift e o backtesting
-  temporal serão revisados na fase do motor estatístico. Não interprete os
-  indicadores atuais como evidência de viés ou capacidade preditiva.
+- O qui-quadrado ajustado é assintótico e avalia apenas uniformidade marginal.
+  A razão observado/esperado de pares usa a referência uniforme sem reposição.
+  Ambos são exploratórios e dependem da qualidade e cobertura do histórico.
+- Backtesting temporal de estratégias, Monte Carlo, custos e multiplicidade
+  de prêmios efetivos continuam em etapas posteriores. A ferramenta atual
+  avalia somente um jogo fixo retrospectivamente.
+- Os fechamentos iniciais contemplam Lotofácil, Mega-Sena, Quina e Dupla-Sena.
+  Outras modalidades exigem regras específicas de bilhete e premiação.
