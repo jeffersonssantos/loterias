@@ -1,0 +1,21 @@
+  <div class="bt-fields">
+    <div><label for="inicio">Concurso inicial (teste)</label><input id="inicio" name="inicio" type="number" min="1" max="{{ ultimo or 1 }}" value="{{ valores.inicio }}" required></div>
+    <div><label for="fim">Concurso final (teste)</label><input id="fim" name="fim" type="number" min="1" max="{{ ultimo or 1 }}" value="{{ valores.fim }}" required></div>
+    <div><label for="janela">Concursos anteriores para treino</label><input id="janela" name="janela" type="number" min="1" max="{{ max_janela }}" value="{{ valores.janela }}" required></div>
+    <div><label for="dezenas">Dezenas por bilhete</label><input id="dezenas" name="dezenas" type="number" min="{{ cfg.aposta_min }}" max="{{ cfg.aposta_max }}" value="{{ valores.dezenas }}" required></div>
+    <div><label for="jogos">Bilhetes por método/concurso</label><input id="jogos" name="jogos" type="number" min="1" max="{{ max_jogos }}" value="{{ valores.jogos }}" required></div>
+    <div><label for="meta">Meta (pelo menos N acertos)</label><input id="meta" name="meta" type="number" min="1" max="{{ cfg.qtd_dezenas_sorteio }}" value="{{ valores.meta }}" required></div>
+    <div><label for="semente">Semente reproduzível</label><input id="semente" name="semente" type="number" min="0" max="4294967295" value="{{ valores.semente }}" required></div>
+    <div><label for="origem">Origem dos resultados</label><select id="origem" name="origem">
+      <option value="api" {% if valores.origem == 'api' %}selected{% endif %}>Somente confirmados pela API</option>
+      <option value="todos" {% if valores.origem == 'todos' %}selected{% endif %}>Incluir histórico ainda não confirmado</option>
+    </select></div>
+    <div><label for="perfil_id">Perfil de filtros (opcional)</label><select id="perfil_id" name="perfil_id">
+      <option value="">Sem perfil</option>
+      {% for p in perfis %}<option value="{{ p.id }}" {% if valores.perfil_id == p.id|string %}selected{% endif %}>{{ p.nome }}</option>{% endfor %}
+    </select></div>
+    {% if dupla %}<div><label for="sorteio_referencia">Referência de repetidas</label><select id="sorteio_referencia" name="sorteio_referencia">
+      <option value="1" {% if valores.sorteio_referencia=='1' %}selected{% endif %}>1º sorteio anterior</option>
+      <option value="2" {% if valores.sorteio_referencia=='2' %}selected{% endif %}>2º sorteio anterior</option>
+    </select></div>{% endif %}
+  </div>

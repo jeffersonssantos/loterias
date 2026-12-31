@@ -254,7 +254,8 @@ A expectativa para um bilhete sob o modelo uniforme sem reposição é
 calculada pela distribuição hipergeométrica. A quantidade de bilhetes
 por sorteio não é usada para supor independência entre eles. Não são
 calculados custos, premiações efetivas, p-valores ou intervalos de confiança
-para estratégias nesta fase. Diferenças observadas não demonstram
+na avaliação descritiva. Para testar a hipótese uniforme use o Monte Carlo
+temporal (fase 8). Diferenças observadas não demonstram
 vantagem; testes sobre parâmetros escolhidos após observar o histórico
 são exploratórios e podem superestimar o desempenho.
 
@@ -272,6 +273,99 @@ O backtest de dezenas principais contempla as oito modalidades de urna
 Timemania e Dia de Sorte, trevos, time e mês não são avaliados; meta
 numérica não significa prêmio. A distribuição inclui zero acertos
 (Lotomania), embora a meta de pelo menos N acertos seja positiva.
+
+## Monte Carlo (fase 8)
+
+O menu **Monte Carlo** reúne duas ferramentas, implementadas em
+`motor_monte_carlo.py`, sem dependências externas novas. As oito
+modalidades de urna única são contempladas apenas pelas dezenas
+principais. Super Sete necessita de um modelo por coluna; trevos, time
+e mês permanecem fora das simulações.
+
+### Simulação de matrizes fixas
+
+Cole uma matriz (um bilhete por linha, dezenas separadas por espaços).
+É possível comparar uma segunda matriz com o mesmo número de bilhetes
+e dezenas por bilhete. A comparação usa os mesmos sorteios uniformes
+independentes, sem reposição, para as duas matrizes. Na Dupla-Sena a
+unidade é um sorteio, e não o concurso de dois sorteios.
+
+- A frequência de sorteios em que pelo menos um bilhete alcança a meta
+  estima a probabilidade da união desses eventos, preservando a
+  dependência entre bilhetes que compartilham dezenas.
+- O intervalo binomial de Wilson de 95% expressa a incerteza amostral
+  dessa estimativa, inclusive com zero sucessos ou todos os sucessos.
+  Zero ocorrências simuladas não prova probabilidade zero.
+- A referência hipergeométrica é exata para um único bilhete. São exibidas
+  as médias, a distribuição do máximo de acertos por sorteio e, para duas
+  matrizes, os eventos exclusivos, simultâneos e a diferença descritiva.
+- Limites: 1.000 a 100.000 sorteios por execução, até 100 bilhetes
+  distintos por matriz e cinco milhões de interseções no total.
+  Não é necessário ter histórico no SQLite.
+
+### Teste Monte Carlo temporal
+
+Parta do menu ou do link **Simular esta configuração sob a hipótese
+uniforme** no relatório do backtest. Selecione o intervalo, janela de
+treino, número de bilhetes, perfil e sementes dos geradores e das
+simulações. Use inicialmente 199 réplicas (mínimo 99, máximo 1.999).
+Cada réplica mantém fixos os registros de treino anteriores ao período
+testado, lacunas, origens e estrutura de sorteios. Todos os resultados
+do período testado são substituídos por sorteios uniformes
+independentes. O motor walk-forward completo é executado novamente em
+cada réplica, com treino e regras de repetidas recalculados para a
+história sintética. Não se reutilizam os bilhetes históricos fixos.
+
+São testados dois contrastes pareados por método:
+
+1. Diferença de acertos médios por bilhete × sorteio elegível.
+2. Diferença na frequência de sorteios com pelo menos um bilhete
+   atingindo a meta numérica.
+
+As oportunidades estruturalmente elegíveis (alvo e janela consecutiva)
+formam denominadores fixos. Se um concurso elegível for excluído por
+falha de geração ou pelo orçamento do backtest, sua contribuição à
+diferença é zero. Réplicas inavaliáveis são incluídas com zero, não
+descartadas. A quantidade efetivamente avaliada é informada para o
+histórico e para as réplicas. Sem qualquer concurso avaliado no
+histórico observado, não são calculados testes.
+
+Sem perfil, as três estratégias ponderadas são comparadas à aleatória.
+Com perfil, aleatório filtrado é comparado ao aleatório sem filtro,
+e as três estratégias ponderadas ao aleatório filtrado. Para cada
+contraste, o motor retorna:
+
+- Diferença observada, média, desvio-padrão e percentis 2,5%/97,5%
+  da distribuição nula (faixa de referência, não IC do efeito real).
+- p-valor bilateral Monte Carlo por (1 + número de diferenças absolutas
+  nulas pelo menos tão extremas quanto a observada) / (1 + réplicas),
+  incluindo empates. Com 199 réplicas, resolução bruta de 0,005.
+- Ajuste conservador de Bonferroni para todos os seis ou oito testes
+  desta execução (duas métricas por contraste).
+- Intervalo de Wilson para a proporção de réplicas extremas, que
+  expressa somente o erro amostral Monte Carlo da cauda bruta, e não
+  um intervalo de confiança para o efeito ou para o p-valor ajustado.
+
+A hipótese nula é o modelo uniforme independente condicional ao treino
+inicial e à estrutura de disponibilidade/origem dos dados. Parâmetros,
+perfil, sementes, período e contrastes deveriam ser definidos antes de
+observar os resultados para interpretação confirmatória. Testes
+retrospectivos ajustados ao histórico são exploratórios; Bonferroni nesta
+execução não corrige a seleção de múltiplos experimentos ou filtros
+depois de observar o período avaliado. Nenhum resultado certifica
+capacidade de previsão nem retorno financeiro.
+
+Há um orçamento conservador de 60 milhões de unidades de trabalho
+estimadas (treino e tentativas). Se a estimativa ou o esforço observado
+exceder o limite, a execução é rejeitada sem p-valores parciais. Reduza
+réplicas, janela, período, quantidade de jogos ou restrições do perfil.
+
+Ambas as ferramentas permitem exportar JSON reexecutando a configuração.
+São retornadas sementes, parâmetros, versões e assinaturas SHA-256;
+o relatório temporal inclui os valores nulos de cada réplica e os
+contrastes observados, mas não armazena todas as histórias sintéticas.
+Nenhuma delas modifica a base SQLite. Use a mesma versão, ambiente,
+histórico e configuração para reproduzir a simulação.
 
 ## Segurança e configuração
 
@@ -304,8 +398,9 @@ modificam o banco de trabalho nem dependem de chamadas externas.
 - O qui-quadrado ajustado é assintótico e avalia apenas uniformidade marginal.
   A razão observado/esperado de pares usa a referência uniforme sem reposição.
   Ambos são exploratórios e dependem da qualidade e cobertura do histórico.
-- O backtest temporal é descritivo e depende da cobertura do histórico.
-  Simulações Monte Carlo, inferência sobre estratégias, custos e prêmios
-  efetivos continuam em etapas posteriores.
+- Backtest e Monte Carlo dependem da cobertura e da qualidade do histórico
+  quando avaliam estratégias temporais. O teste Monte Carlo é exploratório
+  se o protocolo foi escolhido a posteriori. Custos e prêmios efetivos
+  continuam em etapas posteriores.
 - Os fechamentos iniciais contemplam Lotofácil, Mega-Sena, Quina e Dupla-Sena.
   Outras modalidades exigem regras específicas de bilhete e premiação.

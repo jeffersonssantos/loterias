@@ -1,0 +1,73 @@
+<h2>Monte Carlo – {{ cfg.nome }}</h2>
+<p class="sub">Estime a probabilidade de pelo menos um bilhete de uma matriz alcançar a meta numérica em um sorteio uniforme. Não requer o histórico.</p>
+<p><a href="{{ url_for('monte_carlo_temporal') }}">Teste Monte Carlo de estratégias temporais</a></p>
+<div class="alerta alerta-info">
+  Cada simulação sorteia {{ cfg.qtd_dezenas_sorteio }} dezenas distintas, uniformemente, sem reposição.
+  {% if modalidade == 'duplasena' %}A unidade é um único sorteio, não o concurso com dois sorteios.{% endif %}
+  {% if modalidade in ('maismilionaria','timemania','diadesorte') %}Apenas as dezenas principais entram na simulação, sem trevos, time ou mês.{% endif %}
+  Não calcula premiações nem garante vantagem ou retorno.
+</div>
+{% include "_estilo_backtest.html" %}
+<style>
+  .mc-matriz{width:100%;min-height:155px;color:var(--text);background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:9px;font:inherit}
+  .mc-carteiras{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+  .mc-carteiras label{font-weight:600;display:block;margin-bottom:4px}
+  .mc-barra{height:7px;border-radius:6px;background:var(--border);overflow:hidden;min-width:80px;margin-top:4px}
+  .mc-barra span{display:block;background:var(--primary);height:100%}
+</style>
+<form method="post" class="bt-form">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <div class="bt-fields">
+    <div><label for="sorteios">Sorteios simulados</label><input type="number" name="sorteios" id="sorteios" min="{{ min_sorteios }}" max="{{ max_sorteios }}" required value="{{ valores.sorteios }}"></div>
+    <div><label for="meta">Meta (pelo menos N acertos)</label><input type="number" name="meta" id="meta" min="1" max="{{ cfg.qtd_dezenas_sorteio }}" required value="{{ valores.meta }}"></div>
+    <div><label for="semente">Semente</label><input type="number" name="semente" id="semente" min="0" max="4294967295" required value="{{ valores.semente }}"></div>
+  </div>
+  <p class="sub">Cole até {{ max_bilhetes }} bilhetes distintos por matriz, um por linha, com dezenas separadas por espaços. A comparação opcional exige o mesmo número de bilhetes e dezenas nas duas matrizes. Os mesmos sorteios são usados para A e B.</p>
+  <div class="mc-carteiras">
+    <div><label for="matriz_a">Matriz A</label><textarea class="mc-matriz" id="matriz_a" name="matriz_a" maxlength="18000" required placeholder="Um bilhete por linha">{{ valores.matriz_a }}</textarea></div>
+    <div><label for="matriz_b">Matriz B (opcional)</label><textarea class="mc-matriz" id="matriz_b" name="matriz_b" maxlength="18000" placeholder="Uma matriz de comparação">{{ valores.matriz_b }}</textarea></div>
+  </div>
+  <div class="botoes-preenchimento">
+    <button class="btn" type="submit" name="acao" value="executar">Simular matrizes</button>
+    <button class="btn btn-secundario" type="submit" name="acao" value="exportar">Exportar JSON</button>
+  </div>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+{% set r=resultado %}
+<div class="resultado-secao">
+  <h3>Probabilidade estimada da meta</h3>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-valor">{{ r.parametros.sorteios }}</div><div class="stat-rotulo">Sorteios independentes simulados</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ '%.6f'|format(100*r.meta_teorica_por_bilhete) }}%</div><div class="stat-rotulo">Probabilidade teórica por bilhete</div></div>
+    {% for m,x in r.resumo.items() %}
+      <div class="stat-card"><div class="stat-valor">{{ '%.6f'|format(100*x.probabilidade_meta) }}%</div><div class="stat-rotulo">Matriz {{ m }} · pelo menos um bilhete na meta</div></div>
+    {% endfor %}
+  </div>
+  <div class="tabela-wrap bt-scroll">
+    <table class="tabela-dados">
+      <thead><tr><th>Matriz</th><th>Bilhetes</th><th>Sorteios com meta</th><th>IC 95% (Wilson)</th><th>Média de acertos por bilhete</th><th>Média do melhor acerto</th></tr></thead>
+      <tbody>{% for m,x in r.resumo.items() %}<tr><td>{{ m }}</td><td>{{ x.bilhetes }}</td><td>{{ x.sorteios_meta }}/{{ r.parametros.sorteios }}</td><td>{{ '%.6f'|format(100*x.ic95[0]) }}% – {{ '%.6f'|format(100*x.ic95[1]) }}%</td><td>{{ '%.4f'|format(x.media_acertos) }}</td><td>{{ '%.4f'|format(x.media_maximo) }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <p class="sub">Os intervalos de Wilson medem a incerteza da proporção simulada por sorteio, não a incerteza de um prêmio. Zero ocorrências não implica probabilidade zero; eventos raros podem exigir muito mais sorteios para estimativas precisas. A média teórica por bilhete é {{ '%.4f'|format(r.media_teorica) }}.</p>
+  {% if r.comparacao %}
+  <h3>Comparação pareada: A e B nos mesmos sorteios</h3>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-valor">{{ r.comparacao.ambas }}</div><div class="stat-rotulo">Ambas atingiram a meta</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.comparacao.somente_a }}</div><div class="stat-rotulo">Somente A</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.comparacao.somente_b }}</div><div class="stat-rotulo">Somente B</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.comparacao.nenhuma }}</div><div class="stat-rotulo">Nenhuma atingiu a meta</div></div>
+  </div>
+  <p>Diferença estimada A − B: <strong>{{ '%+.6f'|format(100*r.comparacao.diferenca_a_b) }} pontos percentuais</strong> (descritiva).</p>
+  {% endif %}
+  <h3>Distribuição do melhor acerto por sorteio</h3>
+  <div class="tabela-wrap bt-scroll">
+    <table class="tabela-dados"><thead><tr><th>Melhor acerto</th>{% for m in r.resumo %}<th>Matriz {{ m }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for i in r.teorica %}
+      <tr><td>{{ i }}</td>{% for x in r.resumo.values() %}{% set pct=100*x.dist_maximo[i]/r.parametros.sorteios %}<td>{{ x.dist_maximo[i] }} · {{ '%.2f'|format(pct) }}%<div class="mc-barra" aria-hidden="true"><span style="width:{{ pct }}%"></span></div></td>{% endfor %}</tr>
+    {% endfor %}</tbody></table>
+  </div>
+  <details class="bt-audit"><summary>Reprodutibilidade</summary><p>Versão: {{ r.versao }} · Semente: {{ r.parametros.semente }}</p><p class="bt-hash">{{ r.assinatura }}</p><p class="sub">O JSON reexecuta a simulação e contém as matrizes, as distribuições por bilhete e por sorteio, os intervalos e a assinatura.</p></details>
+</div>
+{% endif %}

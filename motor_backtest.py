@@ -88,7 +88,7 @@ def _hash(obj):
                              separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _snapshot(p, registros):
+def preparar_snapshot(p, registros):
     """Valida e agrupa um único retrato dos dados, sem completar lacunas."""
     cfg = LOTERIAS[p.modalidade]
     minimo, maximo = cfg.get("min_numero", 1), cfg["max_numero"]
@@ -225,7 +225,7 @@ def executar_backtest(p, registros, filtro=None):
         definicao = None
     metodos = ["aleatorio"] + (["aleatorio_filtrado"] if filtro is not None else []) + [
         "quentes", "atrasados", "equilibrado"]
-    dados, qualidade, assinatura = _snapshot(p, registros)
+    dados, qualidade, assinatura = preparar_snapshot(p, registros)
     descartes = {"alvo_indisponivel": 0, "treino_insuficiente": 0,
                  "geracao_incompleta": 0, "limite_execucao": 0}
     falhas_metodos = Counter()
