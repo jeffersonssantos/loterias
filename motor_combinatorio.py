@@ -8,6 +8,7 @@ ao menos c dezenas sorteadas pertencem ao universo; não garante prêmio,
 a ocorrência dessa condição nem retorno financeiro.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
 from math import comb
@@ -208,7 +209,7 @@ def _retirar_redundantes(selecionados, coberturas, total, multiplicidade):
     return list(reversed(mantidos))
 
 
-def fechar_reduzido(p, limite=MAX_JOGOS):
+def fechar_reduzido(p, limite=MAX_JOGOS, filtro=None):
     """Set multicover greedy determinístico + retirada de redundâncias.
 
     Seleciona o bilhete que satisfaz o maior número de cenários ainda
@@ -219,7 +220,8 @@ def fechar_reduzido(p, limite=MAX_JOGOS):
     if p.candidatos > MAX_CANDIDATOS:
         raise ValueError(f"Universo gera {p.candidatos} candidatos, acima do limite de {MAX_CANDIDATOS}.")
     _limitar_cenarios(p, p.candidatos)
-    candidatos = list(combinations(p.universo, p.dezenas_por_jogo))
+    candidatos = [j for j in combinations(p.universo, p.dezenas_por_jogo)
+                  if filtro is None or filtro(j)]
     posicoes = {n: i for i, n in enumerate(p.universo)}
     cenarios = [_mascara(s, posicoes) for s in combinations(p.universo, p.condicao)]
     coberturas = [_bits_cobertura(_mascara(j, posicoes), cenarios, p.acertos) for j in candidatos]
@@ -253,4 +255,30 @@ def fechar_reduzido(p, limite=MAX_JOGOS):
         selecionados = _retirar_redundantes(selecionados, coberturas, p.cenarios, p.multiplicidade)
         motivo = "Cobertura integral atingida; bilhetes redundantes removidos."
     jogos = [candidatos[i] for i in selecionados]
-    return _resultado(p, jogos, "greedy", motivo)
+    resultado = _resultado(p, jogos, "greedy", motivo)
+    if filtro is not None:
+        resultado["candidatos_aprovados"] = len(candidatos)
+        resultado["candidatos_excluidos"] = p.candidatos - len(candidatos)
+    return resultado
+
+
+def filtrar_matriz(p, jogos, filtro):
+    """Valida a matriz original e mede a cobertura antes e após excluir jogos.
+
+    Todo o espaço de cenários original é mantido, mesmo se um filtro excluir
+    todos os bilhetes. A matriz de entrada não é modificada.
+    """
+    original = _validar_jogos(p, jogos)
+    antes = verificar_cobertura(p, original)
+    aprovados, descartados = [], []
+    motivos = Counter()
+    for jogo in original:
+        if filtro(jogo):
+            aprovados.append(jogo)
+        else:
+            descartados.append(jogo)
+            motivos.update(filtro.explicar(jogo))
+    resultado = _resultado(p, aprovados, "filtragem", "Cobertura recalculada no mesmo universo e na mesma condição.")
+    resultado.update(cobertura_antes=antes, bilhetes_antes=len(original),
+                     bilhetes_excluidos=len(descartados), motivos_exclusao=dict(motivos.most_common()))
+    return resultado

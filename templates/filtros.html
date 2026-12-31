@@ -1,0 +1,173 @@
+<h2>Editor de filtros – {{ cfg.nome }}</h2>
+<p class="sub">Combine regras, salve perfis no banco local e reutilize-os nos geradores ou nos fechamentos compatíveis.</p>
+<div class="alerta alerta-info">Filtros expressam preferências, não previsão. As linhas, colunas e quadrantes usam a grade analítica configurada ({{ linhas }} × {{ colunas }}), não necessariamente o volante oficial. As regras atuam apenas nas dezenas principais, sem trevos, time ou mês.</div>
+<style>
+  .f-editor {display:grid;gap:14px}
+  .f-editor label {display:block;font-weight:600;margin-bottom:4px}
+  .f-editor input,.f-editor select,.f-editor textarea {max-width:100%;font:inherit;color:var(--text);background:var(--card-bg);border:1px solid var(--border);border-radius:8px;padding:8px}
+  .f-editor input[type=number] {width:100px}
+  .f-editor textarea {width:100%;min-height:180px;font-family:monospace}
+  .f-campos {display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+  .f-no {border:1px solid var(--border);border-radius:10px;padding:12px;margin:8px 0;min-width:0}
+  .f-filhos {border-left:2px solid var(--border);padding-left:12px}
+  .f-no label {font-size:.88rem}
+  .f-no button {font-size:.82rem;padding:6px 10px}
+  .f-no .f-num {width: min(300px, 100%)}
+  .f-acoes {display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  #f-status {min-height:1.2em}
+  @media(max-width:600px) {.f-filhos{padding-left:5px}.f-no{padding:7px}}
+</style>
+<form class="f-editor" method="get">
+  <div class="f-campos">
+    <div><label for="perfil">Perfis salvos</label>
+    <select name="perfil" id="perfil"><option value="">Novo perfil</option>
+      {% for p in perfis %}<option value="{{ p.id }}" {% if perfil_id == p.id|string %}selected{% endif %}>{{ p.nome }}</option>{% endfor %}
+    </select></div>
+    <button class="btn btn-secundario" type="submit">Abrir perfil</button>
+  </div>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if mensagem %}<div class="alerta alerta-sucesso" role="status">{{ mensagem }}</div>{% endif %}
+<form class="f-editor" method="post" id="f-editor">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="perfil_id" value="{{ perfil_id }}">
+  <div><label for="nome">Nome do perfil</label><input id="nome" name="nome" value="{{ nome }}" maxlength="80" placeholder="Ex.: Preferências pessoais"></div>
+  <div>
+    <h3>Regras</h3><p class="sub">E (AND): todas; OU (OR): pelo menos uma; NÃO (NOT): inverte uma única condição. Limites inclusivos. Máximo de {{ max_regras }} regras, {{ max_nos }} nós e {{ max_profundidade }} níveis.</p>
+    <div id="f-arvore"></div>
+    <p id="f-status" class="sub" role="status"></p>
+    <noscript><p>JavaScript desativado: utilize o JSON abaixo.</p></noscript>
+  </div>
+  <details {% if erro %}open{% endif %}>
+    <summary>Definição JSON (modo avançado)</summary>
+    <label for="definicao">Árvore de condições</label>
+    <textarea id="definicao" name="definicao" maxlength="18000" spellcheck="false">{{ raw }}</textarea>
+    <button class="btn btn-secundario" type="button" id="f-importar">Aplicar JSON ao editor</button>
+    <p class="sub">Cole uma definição e aplique-a ao editor, ou envie o JSON diretamente. O servidor valida todas as regras.</p>
+  </details>
+  <div class="resultado-secao">
+    <h3>Diagnóstico de viabilidade</h3>
+    <p class="sub">Teste o perfil com um tamanho de bilhete e universo de dezenas. Deixe o universo em branco para considerar toda a modalidade.</p>
+    <div class="f-campos">
+      <div><label for="k">Dezenas por jogo</label><input type="number" id="k" name="k" min="{{ cfg.aposta_min }}" max="{{ cfg.aposta_max }}" value="{{ k }}"></div>
+      <div style="flex:1"><label for="universo">Universo opcional</label><input name="universo" id="universo" maxlength="450" value="{{ universo }}" placeholder="Dezenas distintas separadas por espaço" style="width:100%"></div>
+      <button class="btn btn-secundario" name="acao" value="diagnosticar">Diagnosticar</button>
+    </div>
+    {% if diagnostico %}
+      <div class="alerta alerta-{{ 'sucesso' if diagnostico.situacao == 'compativel' else 'aviso' }}" role="status">
+        {% if diagnostico.situacao == 'compativel' %}Compatível com o universo informado.
+        {% elif diagnostico.situacao == 'incompativel' %}Incompatível: nenhum jogo satisfaz as condições.
+        {% else %}Indeterminado: os limites de execução não permitem concluir a viabilidade. Isso não significa incompatibilidade.{% endif %}
+        Método: {{ diagnostico.metodo }}.
+      </div>
+      <div class="stat-grid">
+        <div class="stat-card"><div class="stat-valor">{{ diagnostico.total }}</div><div class="stat-rotulo">Combinações possíveis</div></div>
+        <div class="stat-card"><div class="stat-valor">{{ diagnostico.aprovados if diagnostico.aprovados is not none else '—' }}</div><div class="stat-rotulo">Combinações aprovadas (exatas)</div></div>
+      </div>
+    {% endif %}
+  </div>
+  <div class="f-acoes">
+    <button class="btn" name="acao" value="salvar">{{ 'Atualizar perfil' if perfil_id else 'Salvar perfil' }}</button>
+    {% if perfil_id %}<button class="btn btn-secundario" name="acao" value="salvar_novo">Salvar como novo</button>{% endif %}
+  </div>
+</form>
+{% if perfil_id %}
+<form method="post" onsubmit="return confirm('Excluir este perfil salvo?')">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="perfil_id" value="{{ perfil_id }}">
+  <button class="btn btn-secundario" name="acao" value="excluir">Excluir perfil</button>
+</form>
+{% endif %}
+<script>
+(() => {
+  const tipos = {{ tipos|tojson }}, comNumeros = {{ com_numeros|tojson }}, comIndice = {{ com_indice|tojson }};
+  const max = {{ cfg.max_numero|tojson }}, min = {{ cfg.get('min_numero',1)|tojson }}, kMax = {{ cfg.aposta_max|tojson }};
+  const indices = {linha: {{ linhas|tojson }}, coluna: {{ colunas|tojson }}, quadrante:4, multiplos:max};
+  const limiteNos = {{ max_nos }}, limiteRegras = {{ max_regras }}, limiteProf = {{ max_profundidade }};
+  const referencia = {{ url_for('referencia_filtros')|tojson }}, dupla = {{ (modalidade == 'duplasena')|tojson }};
+  let estado = {{ definicao|tojson }};
+  const arvore = document.getElementById('f-arvore'), raw = document.getElementById('definicao'), status = document.getElementById('f-status');
+  const el = (tag, texto, classe) => {const e=document.createElement(tag); if(texto!==undefined)e.textContent=texto;if(classe)e.className=classe;return e;};
+  const aviso = t => {status.textContent=t;};
+  const teto = t => t==='soma' ? kMax*(2*max-kMax+1)/2 : ['salto_min','salto_max','amplitude'].includes(t)?max-min:kMax;
+  function regra(t='pares') {
+    const r={tipo:t};
+    if(!['fixas','excluidas'].includes(t)) Object.assign(r,{minimo:0,maximo:teto(t)});
+    if(comNumeros.includes(t)) r.numeros=[];
+    if(comIndice.includes(t)) r.indice=t==='multiplos'?2:1;
+    return r;
+  }
+  function sync(){raw.value=JSON.stringify(estado,null,2);aviso('');}
+  function botao(t,fn){const b=el('button',t,'btn btn-secundario');b.type='button';b.addEventListener('click',fn);return b;}
+  function select(opcoes,valor,fn){
+    const s=el('select');for(const [v,t] of Object.entries(opcoes)){const o=el('option',t);o.value=v;s.append(o);}
+    s.value=valor;s.addEventListener('change',()=>fn(s.value));return s;
+  }
+  function campo(rotulo,input){const d=el('div');const l=el('label',rotulo);l.append(input);d.append(l);return d;}
+  function numero(label,valor,baixo,alto,fn){
+    const i=el('input');i.type='number';i.min=baixo;i.max=alto;i.value=valor??'';
+    i.addEventListener('input',()=>{fn(i.value===''?null:Number(i.value));sync();});
+    return campo(label,i);
+  }
+  function desenhar(no, pai, profundidade){
+    const d=el('div',undefined,'f-no'), campos=el('div',undefined,'f-campos'), acoes=el('div',undefined,'f-acoes');
+    if('op' in no){
+      campos.append(campo('Operador',select({AND:'E (AND)',OR:'OU (OR)',NOT:'NÃO (NOT)'},no.op,v=>{no.op=v;sync();render();})));
+      d.append(campos);
+      if(no.op==='NOT'&&no.regras.length!==1)d.append(el('p','NOT exige exatamente um filho. Remova regras adicionais.','sub'));
+      const filhos=el('div',undefined,'f-filhos');no.regras.forEach(f=>filhos.append(desenhar(f,no,profundidade+1)));d.append(filhos);
+      if(profundidade<limiteProf && (no.op!=='NOT'||!no.regras.length)){
+        const adicionar = filho => {no.regras.push(filho);try{validarEstrutura(estado);}catch(e){no.regras.pop();aviso(e.message);return;}sync();render();};
+        acoes.append(botao('+ Regra',()=>adicionar(regra())));
+        if(profundidade+1<limiteProf)acoes.append(botao('+ Grupo',()=>adicionar({op:'AND',regras:[regra()]})));
+      }
+    }else{
+      campos.append(campo('Tipo',select(tipos,no.tipo,t=>{for(const k of Object.keys(no))delete no[k];Object.assign(no,regra(t));sync();render();})));
+      if(!['fixas','excluidas'].includes(no.tipo)){
+        campos.append(numero('Mínimo',no.minimo,0,teto(no.tipo),v=>no.minimo=v),
+          numero('Máximo',no.maximo,0,teto(no.tipo),v=>no.maximo=v));
+      }
+      if(comIndice.includes(no.tipo))campos.append(numero(no.tipo==='multiplos'?'Divisor':'Índice',no.indice,no.tipo==='multiplos'?2:1,indices[no.tipo],v=>no.indice=v));
+      if(comNumeros.includes(no.tipo)){
+        const i=el('input');i.className='f-num';i.type='text';i.value=(no.numeros||[]).join(' ');i.placeholder='Dezenas separadas por espaço';
+        i.addEventListener('input',()=>{no.numeros=i.value.trim()?i.value.trim().split(/\s+/).map(Number):[];sync();});
+        campos.append(campo('Dezenas',i));
+        if(no.tipo==='repetidas'){
+          const conc=el('input');conc.type='number';conc.min=1;conc.placeholder='Último';
+          campos.append(campo('Concurso (opcional)',conc));
+          const sort=select({'1':'1º sorteio','2':'2º sorteio'},'1',()=>{});
+          if(dupla)campos.append(campo('Sorteio',sort));
+          const b=botao('Usar resultado local',async()=>{
+            b.disabled=true;
+            try{
+              const q=new URLSearchParams({concurso:conc.value,sorteio:dupla?sort.value:'1'});
+              const resp=await fetch(referencia+'?'+q), dados=await resp.json();
+              if(!resp.ok)throw Error(dados.erro||'Consulta indisponível.');
+              no.numeros=dados.numeros;i.value=no.numeros.join(' ');sync();
+              aviso('Referência: concurso '+dados.concurso+' · sorteio '+dados.sorteio+' · origem '+dados.origem+'. Dezenas fixadas no perfil.');
+            }catch(e){aviso(e.message);}finally{b.disabled=false;}
+          });campos.append(b);
+        }
+      }
+      d.append(campos);
+      if(!pai)acoes.append(botao('Envolver em grupo E',()=>{estado={op:'AND',regras:[estado]};sync();render();}));
+    }
+    if(pai)acoes.append(botao('Remover',()=>{pai.regras.splice(pai.regras.indexOf(no),1);sync();render();}));
+    if(acoes.childElementCount)d.append(acoes);return d;
+  }
+  function validarEstrutura(n){
+    let nos=0,regras=0;
+    function visitar(v,p){
+      if(!v||typeof v!=='object'||Array.isArray(v)||++nos>limiteNos||p>limiteProf)throw Error('Estrutura excede os limites ou contém nó inválido.');
+      if('op' in v){if(!['AND','OR','NOT'].includes(v.op)||!Array.isArray(v.regras))throw Error('Grupo inválido.');v.regras.forEach(f=>visitar(f,p+1));}
+      else if(!Object.hasOwn(tipos,v.tipo)||++regras>limiteRegras||(comNumeros.includes(v.tipo)&&!Array.isArray(v.numeros)))throw Error('Regra inválida ou limite de regras excedido.');
+    }visitar(n,1);
+  }
+  function render(){arvore.replaceChildren(desenhar(estado,null,1));}
+  document.getElementById('f-importar').addEventListener('click',()=>{
+    try{const novo=JSON.parse(raw.value);validarEstrutura(novo);estado=novo;sync();render();}
+    catch(e){aviso('JSON não aplicado: '+e.message);}
+  });
+  render();
+})();
+</script>

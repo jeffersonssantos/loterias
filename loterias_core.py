@@ -82,6 +82,15 @@ def _criar_tabelas(conn):
         )
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS perfis_filtros (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            modalidade TEXT NOT NULL, nome TEXT NOT NULL COLLATE NOCASE,
+            definicao TEXT NOT NULL, atualizado_em TEXT NOT NULL,
+            UNIQUE(modalidade, nome)
+        )
+    """)
+
 
 def _agora():
     return datetime.now(timezone.utc).isoformat()
@@ -1110,6 +1119,7 @@ def gerar_jogos(
     pares_max=None,
     evitar_ja_sorteados=False,
     max_tentativas=50_000,
+    filtro=None,
 ):
     """
     Gera `quantidade_jogos` jogos aleatórios de `numeros_por_jogo` dezenas,
@@ -1135,6 +1145,7 @@ def gerar_jogos(
 
     jogos_gerados = []
     tentativas = 0
+    rejeitados_perfil = 0
     aviso = None
 
     while len(jogos_gerados) < quantidade_jogos and tentativas < max_tentativas:
@@ -1155,6 +1166,9 @@ def gerar_jogos(
             continue
         if tuple(candidato) in ja_sorteados:
             continue
+        if filtro is not None and not filtro(candidato):
+            rejeitados_perfil += 1
+            continue
         if any(j["numeros"] == candidato for j in jogos_gerados):
             continue  # evita gerar o mesmo jogo duas vezes nesta rodada
 
@@ -1172,7 +1186,8 @@ def gerar_jogos(
             f"demais — tente afrouxar a faixa de soma ou de pares/ímpares."
         )
 
-    return {"jogos": jogos_gerados, "tentativas_usadas": tentativas, "aviso": aviso}
+    return {"jogos": jogos_gerados, "tentativas_usadas": tentativas, "aviso": aviso,
+            "rejeitados_perfil": rejeitados_perfil}
 
 
 # =====================================================================
@@ -1239,6 +1254,7 @@ def gerar_jogos_estatistico(
     soma_max=None,
     evitar_ja_sorteados=False,
     max_tentativas=50_000,
+    filtro=None,
 ):
     """
     Igual a `gerar_jogos`, mas em vez de sortear cada número com a mesma
@@ -1280,6 +1296,7 @@ def gerar_jogos_estatistico(
 
     jogos_gerados = []
     tentativas = 0
+    rejeitados_perfil = 0
     aviso = None
 
     while len(jogos_gerados) < quantidade_jogos and tentativas < max_tentativas:
@@ -1295,6 +1312,9 @@ def gerar_jogos_estatistico(
         if soma_max is not None and soma > soma_max:
             continue
         if tuple(candidato) in ja_sorteados:
+            continue
+        if filtro is not None and not filtro(candidato):
+            rejeitados_perfil += 1
             continue
         if any(j["numeros"] == candidato for j in jogos_gerados):
             continue
@@ -1317,6 +1337,7 @@ def gerar_jogos_estatistico(
         "tentativas_usadas": tentativas,
         "aviso": aviso,
         "estrategia": estrategia,
+        "rejeitados_perfil": rejeitados_perfil,
     }
 
 

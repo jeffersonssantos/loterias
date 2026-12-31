@@ -126,5 +126,68 @@ class WebTest(unittest.TestCase):
         self.assertIn("acima do limite", r.get_data(as_text=True))
 
 
+    def test_editor_perfis_referencia_e_geradores(self):
+        import json
+        from repositorio_filtros import listar_perfis
+        self.client.get("/set/lotofacil")
+        r = self.client.get("/filtros")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Editor de filtros",r.get_data(as_text=True))
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        r=self.client.get("/filtros/referencia")
+        self.assertEqual(r.json["numeros"],list(range(1,16)))
+        self.assertEqual(self.client.get("/filtros/referencia?concurso=999").status_code,404)
+        self.assertEqual(self.client.get("/filtros/referencia?sorteio=2").status_code,400)
+        form={"_csrf":token,"acao":"salvar","nome":"Perfil teste",
+              "definicao":json.dumps({"tipo":"pares","minimo":0,"maximo":15})}
+        self.assertEqual(self.client.post("/filtros",data={"acao":"salvar"}).status_code,400)
+        r=self.client.post("/filtros",data=form)
+        self.assertIn("Perfil salvo",r.get_data(as_text=True))
+        pid=listar_perfis("lotofacil")[0]["id"]
+        r=self.client.get(f"/filtros?perfil={pid}")
+        self.assertIn("Perfil teste",r.get_data(as_text=True))
+        r=self.client.post("/filtros",data={**form,"acao":"diagnosticar","k":"15",
+            "definicao":json.dumps({"tipo":"pares","minimo":15,"maximo":15})})
+        self.assertIn("Incompatível",r.get_data(as_text=True))
+        r=self.client.post("/filtros",data={**form,"definicao":'{"tipo":"<script>erro</script>"}'})
+        self.assertIn("Tipo de filtro desconhecido",r.get_data(as_text=True))
+        self.assertNotIn("<script>erro</script>",r.get_data(as_text=True))
+        for rota in ("/gerador","/gerador-estatistico"):
+            r=self.client.post(rota,data={"_csrf":token,"perfil_id":pid,
+                "quantidade_jogos":"1","numeros_por_jogo":"15","estrategia":"aleatorio"})
+            self.assertIn("Candidatos rejeitados pelo perfil: 0",r.get_data(as_text=True))
+        self.client.get("/set/megasena")
+        r=self.client.get(f"/filtros?perfil={pid}")
+        self.assertIn("Perfil não encontrado",r.get_data(as_text=True))
+        self.client.get("/set/lotofacil")
+        r=self.client.post("/filtros",data={"_csrf":token,"acao":"excluir","perfil_id":pid})
+        self.assertEqual(r.status_code,302)
+        self.assertEqual(listar_perfis("lotofacil"),[])
+        self.client.get("/set/supersete")
+        self.assertIn("Não disponível",self.client.get("/filtros").get_data(as_text=True))
+
+    def test_fechamento_filtra_e_preserva_original(self):
+        from itertools import combinations
+        from repositorio_filtros import salvar_perfil
+        self.client.get("/set/megasena")
+        self.client.get("/fechamento")
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        pid=salvar_perfil("megasena","Fixar 1",{"tipo":"fixas","numeros":[1]})
+        matriz="\n".join(" ".join(map(str,j)) for j in combinations(range(1,8),6))
+        form={"_csrf":token,"acao":"filtrar","perfil_id":pid,"universo":"1 2 3 4 5 6 7",
+              "dezenas":"6","condicao":"6","acertos":"6","multiplicidade":"1","limite":"7","matriz":matriz}
+        r=self.client.post("/fechamento",data=form)
+        html=r.get_data(as_text=True)
+        self.assertEqual(r.status_code,200)
+        self.assertIn("100.000000%",html)
+        self.assertIn("85.714286%",html)
+        self.assertIn("Matriz filtrada",html)
+        self.assertIn(matriz,html)
+        r=self.client.post("/fechamento",data={**form,"acao":"reduzido"})
+        self.assertIn("6 aprovados e 1 excluídos",r.get_data(as_text=True))
+
+
 if __name__ == "__main__":
     unittest.main()
