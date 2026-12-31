@@ -1,4 +1,4 @@
-"""Regras de integridade compartilhadas entre Excel, API e SQLite."""
+"""Regras de integridade compartilhadas entre API e SQLite."""
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -28,7 +28,6 @@ def concurso_valido(valor):
 
 def data_valida(valor):
     if isinstance(valor, (date, datetime)):
-        # NaT do pandas também pode se comportar como datetime.
         try:
             return valor.strftime("%d/%m/%Y")
         except (ValueError, TypeError):

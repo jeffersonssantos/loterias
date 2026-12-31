@@ -33,3 +33,6 @@ backups/
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Banco de trabalho local (a base histórica versionada permanece intacta)
+/data/

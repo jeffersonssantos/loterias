@@ -14,13 +14,10 @@ class WebTest(unittest.TestCase):
         self.db_patch = patch.object(core, "DB_PATH", str(Path(self.tmp.name) / "web.db"))
         self.db_patch.start()
         self.addCleanup(self.db_patch.stop)
-        self.env_patch = patch.dict(core.os.environ, {"LOTERIAS_DATA_DIR": self.tmp.name})
-        self.env_patch.start()
-        self.addCleanup(self.env_patch.stop)
         from app_web import app, _CACHE
         _CACHE.clear()
         core.inicializar_banco()
-        core._inserir_sorteio("lotofacil", 1, "01/01/2026", list(range(1, 16)))
+        core._gravar_concurso_api("lotofacil", {"concurso": "1", "data": "01/01/2026", "bolas": list(range(1, 16))}, 1)
         app.config["TESTING"] = True
         self.client = app.test_client()
 
@@ -59,6 +56,24 @@ class WebTest(unittest.TestCase):
                      "/repeticao-consecutiva", "/qui-quadrado", "/padroes", "/concurso"):
             with self.subTest(rota=rota):
                 self.assertEqual(self.client.get(rota).status_code, 200)
+
+    def test_cache_detecta_atualizacao_externa(self):
+        from app_web import _CACHE
+        self.client.get("/set/lotofacil", follow_redirects=True)
+        self.client.get("/frequencia")
+        anterior = _CACHE["lotofacil"]["assinatura"]
+        core._gravar_concurso_api("lotofacil", {"concurso": "2", "data": "02/01/2026",
+                                                "bolas": list(range(2, 17))}, 2)
+        self.client.get("/frequencia")
+        self.assertNotEqual(_CACHE["lotofacil"]["assinatura"], anterior)
+        self.assertEqual(_CACHE["lotofacil"]["assinatura"][1], 2)
+
+    def test_modalidade_sem_dados_usa_api(self):
+        self.client.get("/set/megasena")
+        resposta = self.client.get("/menu").get_data(as_text=True)
+        self.assertIn("Buscar pela API da Caixa", resposta)
+        self.assertNotIn("Excel", resposta)
+        self.assertNotIn(".xlsx", resposta)
 
 
 if __name__ == "__main__":

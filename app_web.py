@@ -10,9 +10,8 @@ from markupsafe import escape
 from config_loterias import LOTERIAS
 from loterias_core import (
     inicializar_banco,
-    sincronizar_se_necessario,
-    contar_sorteios,
-    mtime_arquivo,
+    assinatura_dados,
+    status_sincronizacao,
     buscar_acertos,
     computar_analises,
     atualizar_via_api_caixa,
@@ -426,7 +425,7 @@ def render_pagina(titulo, conteudo_html, modalidade=None, modalidade_nome=""):
 # Estas funções constroem HTML a partir de dados já calculados (números,
 # contagens, textos formatados internamente). Qualquer texto que não seja
 # um número formatado por nós passa por `escape()` antes de entrar no
-# HTML, mesmo vindo de fontes "confiáveis" como o Excel/API — defesa em
+# HTML, mesmo vindo de fontes "confiáveis" como a API — defesa em
 # profundidade.
 
 def bolinhas(numeros, destaque=None, frias=None):
@@ -602,64 +601,23 @@ def garantir_modalidade():
     return True, None
 
 
-def sincronizar_modalidade(mod):
-    """
-    Garante que o banco está em dia com o Excel (se ele existir) e que o
-    cache de análises reflete o estado atual do banco.
-
-    IMPORTANTE: a ausência do arquivo Excel NÃO é tratada como erro —
-    é perfeitamente válido usar uma modalidade só com dados vindos da
-    API da Caixa, sem Excel nenhum. Apenas uma falha real durante a
-    leitura do Excel (arquivo corrompido, formato inesperado) é
-    considerada erro.
-
-    Retorna (ok, mensagem_de_erro_ou_None).
-    """
-    try:
-        if mtime_arquivo(mod) is not None:
-            reimportou = sincronizar_se_necessario(mod)
-        else:
-            reimportou = False
-    except Exception as e:
-        return False, f"Erro ao importar o Excel desta modalidade: {e}"
-
-    if reimportou or mod not in _CACHE:
-        if contar_sorteios(mod) > 0:
-            _CACHE[mod] = {"analises": computar_analises(mod)}
-        else:
-            _CACHE.pop(mod, None)
-
-    return True, None
-
-
 def preparar_modalidade():
-    """
-    Função central usada por toda rota que precisa exibir dados de uma
-    modalidade. Faz, nesta ordem:
-      1. Garante que uma modalidade está selecionada na sessão.
-      2. Sincroniza o banco com o Excel, se aplicável.
-      3. Decide entre 3 desfechos: erro técnico, "ainda sem dados"
-         (nem Excel nem API foram usados ainda) ou tudo certo.
-
-    Retorna (cfg, analises, resposta). Se `resposta` não for None, a
-    rota que chamou deve retorná-la imediatamente.
-    """
+    """Consulta apenas o SQLite; recalcula análises se os dados mudaram."""
     ok, resp = garantir_modalidade()
     if not ok:
         return None, None, resp
 
     mod = modalidade_atual()
     cfg = LOTERIAS[mod]
-
-    ok, erro = sincronizar_modalidade(mod)
-    if not ok:
-        return cfg, None, pagina_erro(erro, cfg)
-
-    if contar_sorteios(mod) == 0:
+    assinatura = assinatura_dados(mod)
+    if assinatura[1] == 0:
+        _CACHE.pop(mod, None)
         return cfg, None, pagina_sem_dados(cfg)
-
-    analises = _CACHE[mod]["analises"]
-    return cfg, analises, None
+    entrada = _CACHE.get(mod)
+    if entrada is None or entrada["assinatura"] != assinatura:
+        entrada = {"assinatura": assinatura, "analises": computar_analises(mod)}
+        _CACHE[mod] = entrada
+    return cfg, entrada["analises"], None
 
 
 def pagina_erro(erro, cfg):
@@ -670,29 +628,23 @@ def pagina_erro(erro, cfg):
 def pagina_sem_dados(cfg):
     """
     Tela amigável para quando a modalidade foi selecionada mas ainda não
-    tem nenhum sorteio salvo (nem via Excel, nem via API) — não é um
+    tem nenhum sorteio salvo — não é um
     erro, é um estado inicial esperado.
     """
     conteudo = render_template_string(
         """
         <h2>Ainda não há dados para {{ nome }}</h2>
         {{ aviso|safe }}
-        <p>Você pode resolver isso de duas formas:</p>
+        <p>Carregue os resultados diretamente da Caixa:</p>
         <div class="card-grid">
           <a class="card-clicavel" href="{{ url_for('atualizar_api') }}">
             <div class="icone">☁️</div>
             <div class="titulo-card">Buscar pela API da Caixa</div>
-            <div class="desc-card">Recomendado — não precisa de nenhum arquivo.</div>
+            <div class="desc-card">Sincroniza resultados e salva no banco local.</div>
           </a>
-          <div class="card-clicavel" style="cursor:default;">
-            <div class="icone">📄</div>
-            <div class="titulo-card">Usar um Excel</div>
-            <div class="desc-card">Coloque <code>{{ arquivo }}</code> na pasta do projeto e recarregue.</div>
-          </div>
         </div>
         """,
         nome=cfg["nome"],
-        arquivo=cfg["arquivo"],
         aviso=alerta("Nenhum sorteio foi carregado ainda para esta modalidade.", tipo="aviso"),
     )
     return render_pagina("Sem dados", conteudo, modalidade_atual(), cfg["nome"])
@@ -1704,7 +1656,7 @@ def atualizar_api():
     Busca concursos novos diretamente na API pública da Caixa para a
     modalidade atual e insere no banco. Diferente das outras rotas, esta
     NÃO exige que já existam dados — é justamente a forma de popular uma
-    modalidade do zero, sem precisar de nenhum Excel.
+    modalidade do zero.
     """
     ok, resp = garantir_modalidade()
     if not ok:
@@ -1729,7 +1681,7 @@ def atualizar_api():
                     f"Concurso mais recente na API: {resumo['concurso_mais_recente_api']} · "
                     f"Já tínhamos: {resumo['concurso_mais_recente_banco_antes']} · "
                     f"Novos inseridos agora: {resumo['novos_inseridos']} · "
-                    f"Atualizados: {resumo['atualizados']} · Pendentes: {resumo['pendentes']}"
+                    f"Atualizados: {resumo['atualizados']} · Lacunas: {resumo['pendentes']} · A confirmar: {resumo['a_confirmar']}"
                 )
                 partes = [alerta(msg, tipo=tipo)]
                 if resumo["erros"]:
@@ -1740,15 +1692,16 @@ def atualizar_api():
                     _CACHE.pop(mod, None)
 
     ultimo_banco = ultimo_concurso_no_banco(mod)
+    status = status_sincronizacao(mod)
 
     conteudo = render_template_string(
         """
         <h2>Atualizar via API da Caixa</h2>
-        <p class="sub">Busca concursos novos e faltantes direto na API pública da Caixa. Repita a atualização até não haver pendências.</p>
+        <p class="sub">Busca um lote de concursos novos, faltantes e históricos ainda não confirmados. Para recuperar todo o histórico, utilize o comando de sincronização no terminal.</p>
         {{ stats|safe }}
         <form method="post" onsubmit="prepararEnvio(this)">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <button class="btn" type="submit" id="btn-atualizar">Buscar concursos novos agora</button>
+          <button class="btn" type="submit" id="btn-atualizar">Sincronizar um lote</button>
         </form>
         {{ resultado_html|safe }}
         <script>
@@ -1760,7 +1713,11 @@ def atualizar_api():
         </script>
         """,
         resultado_html=resultado_html,
-        stats=stat_grid([(ultimo_banco, "Último concurso salvo no banco")]),
+        stats=stat_grid([(ultimo_banco, "Último concurso salvo"),
+                         (status["ultimo_api"] if status["ultimo_api"] is not None else "—", "Último conhecido na API"),
+                         (status["pendentes"] if status["pendentes"] is not None else "—", "Lacunas conhecidas"),
+                         (status["a_confirmar"], "Históricos a confirmar"),
+                         (status["confirmados"], "Concursos confirmados pela API")]),
     )
     return render_pagina("Atualizar via API", conteudo, mod, cfg["nome"])
 
@@ -1787,7 +1744,7 @@ def atualizar_api_todas():
                 linhas_tabela.append((cfg_mod["nome"], "Falhou", resumo["erro_geral"]))
             else:
                 detalhe = (f"concurso mais recente: {resumo['concurso_mais_recente_api']} · "
-                           f"atualizados: {resumo['atualizados']} · pendentes: {resumo['pendentes']}")
+                           f"atualizados: {resumo['atualizados']} · lacunas: {resumo['pendentes']} · a confirmar: {resumo['a_confirmar']}")
                 if resumo["erros"]:
                     detalhe += f" · {len(resumo['erros'])} falha(s) individual(is)"
                 linhas_tabela.append((cfg_mod["nome"], resumo["novos_inseridos"], detalhe))

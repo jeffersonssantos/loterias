@@ -6,8 +6,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import pandas as pd
-
 import caixa_api
 import loterias_core as core
 from validacao_sorteios import SorteioInvalido, validar_sorteio
@@ -20,6 +18,13 @@ class IntegridadeTest(unittest.TestCase):
         self.db = str(Path(self.tmp.name) / "teste.db")
         self.addCleanup(patch.stopall)
         patch.object(core, "DB_PATH", self.db).start()
+
+    def gravar(self, modalidade, numero, bolas, extras=None, bolas_2=None, data="01/01/2026"):
+        core.inicializar_banco()
+        return core._gravar_concurso_api(modalidade, {
+            "concurso": str(numero), "data": data, "bolas": bolas,
+            "extras": extras, "bolas_2": bolas_2
+        }, numero)
 
     def test_validacao_rejeita_dados_invalidos(self):
         for concurso, data, bolas in [
@@ -37,14 +42,15 @@ class IntegridadeTest(unittest.TestCase):
 
     def test_supersete_preserva_ordem_e_repeticao(self):
         bolas = [9, 0, 7, 1, 6, 2, 2]
-        core._inserir_sorteio("supersete", 1, "01/01/2026", bolas)
+        self.gravar("supersete", 1, bolas)
         self.assertEqual(core.buscar_concurso_especifico("supersete", 1)[0]["bolas"], bolas)
 
     def test_dupla_identidade_e_correcao(self):
         bolas = [1, 2, 3, 4, 5, 6]
-        self.assertTrue(core._inserir_sorteio("duplasena", 1, "01/01/2026", bolas, "1º Sorteio"))
-        self.assertTrue(core._inserir_sorteio("duplasena", 1, "01/01/2026", bolas, "2º Sorteio"))
-        self.assertFalse(core._inserir_sorteio("duplasena", 1, "02/01/2026", [1, 2, 3, 4, 5, 7], "1º Sorteio"))
+        self.assertEqual(self.gravar("duplasena", 1, bolas, bolas_2=bolas), "inserido")
+        self.assertEqual(self.gravar("duplasena", 1, bolas, bolas_2=bolas), "existente")
+        self.assertEqual(self.gravar("duplasena", 1, [1, 2, 3, 4, 5, 7],
+                                     bolas_2=bolas, data="02/01/2026"), "atualizado")
         r = core.buscar_concurso_especifico("duplasena", 1)
         self.assertEqual(len(r), 2)
         self.assertEqual(r[0]["bolas"][-1], 7)
@@ -53,9 +59,9 @@ class IntegridadeTest(unittest.TestCase):
     def test_milionaria_requer_trevos_e_corrige(self):
         bolas = [1, 2, 3, 4, 5, 6]
         with self.assertRaises(SorteioInvalido):
-            core._inserir_sorteio("maismilionaria", 1, "01/01/2026", bolas)
-        core._inserir_sorteio("maismilionaria", 1, "01/01/2026", bolas, extras=[1, 2])
-        core._inserir_sorteio("maismilionaria", 1, "01/01/2026", bolas, extras=[3, 4])
+            self.gravar("maismilionaria", 1, bolas)
+        self.gravar("maismilionaria", 1, bolas, extras=[1, 2])
+        self.gravar("maismilionaria", 1, bolas, extras=[3, 4])
         self.assertEqual(core.buscar_concurso_especifico("maismilionaria", 1)[0]["extras"], [3, 4])
 
     def test_api_normaliza_e_rejeita_contratos_incompletos(self):
@@ -79,11 +85,11 @@ class IntegridadeTest(unittest.TestCase):
                 raise caixa_api.ErroConexaoApi("falha simulada")
             return resultado(n)
         with patch.object(caixa_api, "buscar_ultimo_concurso", return_value=resultado(6)), patch.object(caixa_api, "buscar_concurso", side_effect=buscar):
-            a = core.atualizar_via_api_caixa("megasena", 3)
+            a = core.atualizar_via_api_caixa("megasena", 3, intervalo=0)
             self.assertEqual(a["pendentes"], 4)
             self.assertTrue(a["erros"])
             for _ in range(4):
-                r = core.atualizar_via_api_caixa("megasena", 3)
+                r = core.atualizar_via_api_caixa("megasena", 3, intervalo=0)
                 if r["historico_completo"]:
                     break
             self.assertTrue(r["historico_completo"])
@@ -92,7 +98,7 @@ class IntegridadeTest(unittest.TestCase):
     def test_dupla_incompleta_nao_grava_parcial(self):
         resultado = {"concurso": "1", "data": "01/01/2026", "bolas": [1, 2, 3, 4, 5, 6]}
         with patch.object(caixa_api, "buscar_ultimo_concurso", return_value=resultado):
-            resumo = core.atualizar_via_api_caixa("duplasena", 1)
+            resumo = core.atualizar_via_api_caixa("duplasena", 1, intervalo=0)
         self.assertEqual(resumo["pendentes"], 1)
         self.assertEqual(core.contar_sorteios("duplasena"), 0)
 
@@ -120,23 +126,66 @@ class IntegridadeTest(unittest.TestCase):
         with closing(sqlite3.connect(backups[0])) as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM sorteios").fetchone()[0], 5)
 
-    def test_excel_duplicatas_invalidos_e_prioridade_api(self):
-        pasta = Path(self.tmp.name)
-        arquivo = pasta / "megasena_combinaçoes.xlsx"
-        cols = ["Concurso", "Data do Sorteio"] + [f"Bola{i}" for i in range(1, 7)]
-        df = pd.DataFrame([[1, "01/01/2026", 1,2,3,4,5,6],
-                           [2, "02/01/2026", 1,2,3,4,5,7],
-                           [None, None, 1,2,3,4,5,6]], columns=cols)
-        with pd.ExcelWriter(arquivo) as w:
-            df.to_excel(w, sheet_name="A", index=False)
-            df.to_excel(w, sheet_name="B", index=False)
-        core._inserir_sorteio("megasena", 1, "01/01/2026", [1,2,3,4,5,9])
-        with patch.dict(core.os.environ, {"LOTERIAS_DATA_DIR": str(pasta)}):
-            r = core.importar_excel_para_banco("megasena")
-        self.assertEqual(r["inseridos"], 1)
-        self.assertEqual(r["rejeitados"], 3)
-        self.assertEqual(core.contar_sorteios("megasena"), 2)
-        self.assertEqual(core.buscar_concurso_especifico("megasena", 1)[0]["bolas"][-1], 9)
+    def test_preserva_historico_e_confirma_com_api(self):
+        core.inicializar_banco()
+        bolas = [1, 2, 3, 4, 5, 6]
+        with core.conectar() as c:
+            for n, origem in [(1, "legado"), (2, "excel")]:
+                d = validar_sorteio("megasena", n, "01/01/2026", bolas)
+                core._gravar_validado(c, "megasena", d, origem)
+        self.assertEqual(core.status_sincronizacao("megasena")["a_confirmar"], 2)
+        self.assertIsNone(core.status_sincronizacao("megasena")["pendentes"])
+        def resultado(n, b=bolas):
+            return {"concurso": str(n), "data": "01/01/2026", "bolas": b}
+        with patch.object(caixa_api, "buscar_ultimo_concurso", return_value=resultado(3)), \
+             patch.object(caixa_api, "buscar_concurso", side_effect=lambda _, n: resultado(n, bolas if n == 1 else [1,2,3,4,5,7])):
+            r = core.atualizar_via_api_caixa("megasena", 3, intervalo=0)
+        self.assertTrue(r["historico_completo"])
+        self.assertEqual(r["confirmados_agora"], 1)
+        self.assertEqual(r["atualizados"], 1)
+        self.assertEqual(r["novos_inseridos"], 1)
+        self.assertEqual(core.status_sincronizacao("megasena")["confirmados"], 3)
+        self.assertEqual(core.buscar_concurso_especifico("megasena", 2)[0]["bolas"][-1], 7)
+        with core.conectar() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM sorteios_quarentena").fetchone()[0], 1)
+        with patch.object(caixa_api, "buscar_ultimo_concurso", side_effect=caixa_api.ErroConexaoApi("500")):
+            self.assertFalse(core.atualizar_via_api_caixa("megasena", intervalo=0)["sucesso"])
+        self.assertEqual(core.status_sincronizacao("megasena")["ultimo_api"], 3)
+        self.assertEqual(core.status_sincronizacao("megasena")["erro_ultimo"], "500")
+
+    def test_falhas_consecutivas_pausam_lote_e_preservam_dados(self):
+        resultado = {"concurso": "10", "data": "01/01/2026", "bolas": [1,2,3,4,5,6]}
+        with patch.object(caixa_api, "buscar_ultimo_concurso", return_value=resultado), \
+             patch.object(caixa_api, "buscar_concurso", side_effect=caixa_api.ErroConexaoApi("500")) as busca:
+            r = core.atualizar_via_api_caixa("megasena", 10, intervalo=0)
+        self.assertEqual(busca.call_count, 3)
+        self.assertTrue(r["interrompido"])
+        self.assertEqual(core.contar_sorteios("megasena"), 1)
+        self.assertEqual(r["pendentes"], 9)
+
+    def test_base_historica_copiada_sem_sobrescrever(self):
+        self.gravar("megasena", 1, [1,2,3,4,5,6])
+        seed = Path(self.db)
+        original = seed.read_bytes()
+        destino = Path(self.tmp.name) / "data" / "loterias.db"
+        with patch.object(core, "DEFAULT_DB_PATH", destino), patch.object(core, "LEGACY_DB_PATH", seed), \
+             patch.object(core, "DB_PATH", str(destino)):
+            core.inicializar_banco()
+            self.assertEqual(core.contar_sorteios("megasena"), 1)
+            self.gravar("megasena", 2, [1,2,3,4,5,7])
+            core.inicializar_banco()
+            self.assertEqual(core.contar_sorteios("megasena"), 2)
+        self.assertEqual(seed.read_bytes(), original)
+        outro = Path(self.tmp.name) / "personalizado.db"
+        with patch.object(core, "DEFAULT_DB_PATH", destino), patch.object(core, "LEGACY_DB_PATH", seed), \
+             patch.object(core, "DB_PATH", str(outro)):
+            core.inicializar_banco()
+            self.assertEqual(core.contar_sorteios("megasena"), 0)
+
+    def test_datas_sem_dependencias_externas(self):
+        self.assertEqual(core.parse_data("31/12/2026").weekday(), 3)
+        self.assertEqual(core.parse_data("2026-12-31").day, 31)
+        self.assertIsNone(core.parse_data("31/02/2026"))
 
 
 if __name__ == "__main__":
