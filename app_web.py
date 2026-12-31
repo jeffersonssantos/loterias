@@ -26,6 +26,9 @@ from motor_backtest import (MODALIDADES_BACKTEST, parametros_backtest, executar_
                             MAX_JOGOS as MAX_BT_JOGOS, MAX_TENTATIVAS as MAX_BT_TENTATIVAS)
 from repositorio_backtest import carregar_registros
 from motor_laboratorio import probabilidade_matriz, diagnostico_temporal, laboratorio_estrategias
+from motor_orcamento import otimizar_orcamento
+from repositorio_experimentos import (TIPOS as TIPOS_EXPERIMENTOS, salvar_experimento,
+                                      listar_experimentos, obter_experimento, excluir_experimento)
 from motor_monte_carlo import (simular_matrizes, simular_backtest, MIN_SORTEIOS, MAX_SORTEIOS,
                                 MAX_BILHETES_MATRIZ, MIN_REPLICAS, MAX_REPLICAS)
 from loterias_core import (
@@ -2086,11 +2089,14 @@ def probabilidade_matriz_web():
             if len(valores["matriz"]) > 18000:
                 raise ValueError("Limite de tamanho da matriz excedido.")
             acao = request.form.get("acao","executar")
-            if acao not in ("executar","exportar"):
+            if acao not in ("executar","exportar","salvar"):
                 raise ValueError("Operação desconhecida.")
             jogos = [[int(n) for n in l.split()] for l in valores["matriz"].splitlines() if l.strip()]
             resultado = probabilidade_matriz(mod,jogos,int(valores["meta"]),valores["modo"],
                                                int(valores["sorteios"]),int(valores["semente"]))
+            if acao=="salvar":
+                pid=salvar_experimento(mod,"probabilidade",request.form.get("nome_experimento",""),resultado)
+                return redirect(url_for("experimentos_web",experimento_id=pid))
             if acao == "exportar":
                 return _download_json(resultado,f"probabilidade-matriz-{mod}.json")
     except ValueError as exc:
@@ -2117,7 +2123,7 @@ def diagnostico_temporal_web():
         valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
         try:
             acao=request.form.get("acao","executar")
-            if acao not in ("executar","exportar") or valores["origem"] not in ("api","todos"):
+            if acao not in ("executar","exportar","salvar") or valores["origem"] not in ("api","todos"):
                 raise ValueError("Operação ou origem inválida.")
             p=parametros_backtest(mod,int(valores["inicio"]),int(valores["fim"]),1,
                                   cfg["aposta_min"],1,1,int(valores["semente"]),valores["origem"]=="api")
@@ -2125,6 +2131,9 @@ def diagnostico_temporal_web():
                 raise ValueError("O intervalo termina depois do último concurso local.")
             resultado=diagnostico_temporal(p,carregar_registros(p),int(valores["janela"]),
                                            int(valores["replicas"]),int(valores["semente"]))
+            if acao=="salvar":
+                pid=salvar_experimento(mod,"diagnostico",request.form.get("nome_experimento",""),resultado)
+                return redirect(url_for("experimentos_web",experimento_id=pid))
             if acao=="exportar":
                 return _download_json(resultado,f"diagnostico-temporal-{mod}.json")
         except ValueError as exc:
@@ -2151,12 +2160,15 @@ def laboratorio_estrategias_web():
         valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
         try:
             acao=request.form.get("acao","executar")
-            if acao not in ("executar","exportar"):
+            if acao not in ("executar","exportar","salvar"):
                 raise ValueError("Operação desconhecida.")
             p=_parametros_backtest_web(mod,valores,ultimo)
             perfil=_perfil_filtro(mod,valores["perfil_id"])
             resultado=laboratorio_estrategias(p,carregar_registros(p),int(valores["corte"]),
                                               perfil["filtro"] if perfil else None)
+            if acao=="salvar":
+                pid=salvar_experimento(mod,"estrategias",request.form.get("nome_experimento",""),resultado)
+                return redirect(url_for("experimentos_web",experimento_id=pid))
             if acao=="exportar":
                 return _download_json(resultado,f"laboratorio-estrategias-{mod}.json")
         except ValueError as exc:
@@ -2166,6 +2178,89 @@ def laboratorio_estrategias_web():
                             perfis=listar_perfis(mod),dupla=mod=="duplasena",
                             max_janela=MAX_BT_JANELA,max_jogos=MAX_BT_JOGOS)
     return render_pagina("Laboratório de estratégias",conteudo,mod,cfg["nome"])
+
+
+@app.route("/otimizacao-orcamento",methods=["GET","POST"])
+def otimizacao_orcamento_web():
+    ok,resp=garantir_modalidade()
+    if not ok:
+        return resp
+    mod=modalidade_atual()
+    cfg=LOTERIAS[mod]
+    if mod not in MODALIDADES_FECHAMENTO:
+        return pagina_nao_disponivel(cfg,"Otimização disponível para as modalidades de fechamento.")
+    k=cfg["aposta_min"]
+    valores={"universo":" ".join(map(str,range(cfg.get("min_numero",1),cfg.get("min_numero",1)+k+2))),
+             "dezenas":str(k),"condicao":str(cfg["qtd_dezenas_sorteio"]),
+             "acertos":str(max(1,k-1)),"multiplicidade":"1","limite":"5","semente":"42","perfil_id":""}
+    resultado=erro=None
+    if request.method=="POST":
+        valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
+        try:
+            acao=request.form.get("acao","executar")
+            if acao not in ("executar","exportar","salvar"):
+                raise ValueError("Operação desconhecida.")
+            if len(valores["universo"])>1000:
+                raise ValueError("Universo acima do limite.")
+            p=parametros_modalidade(mod,[int(n) for n in valores["universo"].split()],
+                                    int(valores["dezenas"]),int(valores["condicao"]),
+                                    int(valores["acertos"]),int(valores["multiplicidade"]))
+            perfil=_perfil_filtro(mod,valores["perfil_id"])
+            filtro=perfil["filtro"] if perfil else None
+            resultado=otimizar_orcamento(p,int(valores["limite"]),int(valores["semente"]),filtro)
+            resultado["modalidade"]=mod
+            resultado["perfil"]=filtro.definicao if filtro else None
+            if acao=="salvar":
+                pid=salvar_experimento(mod,"orcamento",request.form.get("nome_experimento",""),resultado)
+                return redirect(url_for("experimentos_web",experimento_id=pid))
+            if acao=="exportar":
+                return _download_json(resultado,f"otimizacao-orcamento-{mod}.json")
+        except ValueError as exc:
+            erro=str(exc)
+    conteudo=render_template("otimizacao_orcamento.html",cfg=cfg,valores=valores,
+                             resultado=resultado,erro=erro,perfis=listar_perfis(mod),
+                             matriz_salvar=texto_matriz(resultado["jogos"]) if resultado else "",
+                             contexto_salvar=None)
+    return render_pagina("Otimização por limite",conteudo,mod,cfg["nome"])
+
+
+@app.route("/experimentos",methods=["GET","POST"])
+def experimentos_web():
+    ok,resp=garantir_modalidade()
+    if not ok:
+        return resp
+    mod=modalidade_atual()
+    cfg=LOTERIAS[mod]
+    if mod not in MODALIDADES_BACKTEST:
+        return pagina_nao_disponivel(cfg,"Experimentos ainda não disponíveis para esta modalidade.")
+    selecionado=erro=None
+    try:
+        if request.method=="POST":
+            if request.form.get("acao")!="excluir" or request.form.get("confirmar")!="sim":
+                raise ValueError("Confirme a exclusão do relatório.")
+            excluir_experimento(mod,int(request.form.get("experimento_id","")))
+            return redirect(url_for("experimentos_web"))
+        if request.args.get("experimento_id"):
+            selecionado=obter_experimento(mod,int(request.args["experimento_id"]))
+    except ValueError as exc:
+        erro=str(exc)
+    registros=listar_experimentos(mod)
+    tipo=request.args.get("tipo","")
+    if tipo in TIPOS_EXPERIMENTOS:
+        registros=[r for r in registros if r["tipo"]==tipo]
+    conteudo=render_template("experimentos.html",cfg=cfg,registros=registros,
+                             tipos=TIPOS_EXPERIMENTOS,tipo=tipo,selecionado=selecionado,erro=erro)
+    return render_pagina("Experimentos salvos",conteudo,mod,cfg["nome"])
+
+
+@app.route("/experimentos/<int:experimento_id>/exportar")
+def exportar_experimento(experimento_id):
+    mod=modalidade_atual()
+    try:
+        doc=obter_experimento(mod,experimento_id)
+    except ValueError:
+        abort(404)
+    return _download_json(doc,f"experimento-{mod}-{experimento_id}.json")
 
 
 @app.route("/backtest", methods=["GET", "POST"])

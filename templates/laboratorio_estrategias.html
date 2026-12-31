@@ -8,6 +8,7 @@
   <div class="bt-fields"><div><label for="corte">Último concurso da validação</label><input id="corte" name="corte" type="number" min="1" max="{{ ultimo or 1 }}" value="{{ valores.corte }}" required></div></div>
   <p class="sub">O concurso seguinte ao corte inicia o teste. Defina semente, perfil, janela e critério antes da análise; repetir experimentos e escolher o melhor teste invalida uma interpretação confirmatória.</p>
   <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar" {% if not ultimo %}disabled{% endif %}>Executar laboratório</button><button class="btn btn-secundario" name="acao" value="exportar" {% if not ultimo %}disabled{% endif %}>Exportar auditoria JSON</button></div>
+{% include "_salvar_experimento.html" %}
 </form>
 {% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
 {% if resultado %}

@@ -10,6 +10,7 @@
     <div><label for="origem">Origem</label><select name="origem" id="origem"><option value="api" {% if valores.origem=='api' %}selected{% endif %}>Confirmados pela API</option><option value="todos" {% if valores.origem=='todos' %}selected{% endif %}>Incluir não confirmados</option></select></div>
   </div>
   <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar" {% if not ultimo %}disabled{% endif %}>Analisar</button><button class="btn btn-secundario" name="acao" value="exportar" {% if not ultimo %}disabled{% endif %}>Exportar auditoria JSON</button></div>
+{% include "_salvar_experimento.html" %}
 </form>
 {% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
 {% if resultado %}

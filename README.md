@@ -1,4 +1,4 @@
-# Loterias — versão 1.1.0
+# Loterias — versão 1.3.0
 
 Aplicação Flask para conferência e análise histórica das modalidades da Caixa.
 Os novos resultados vêm exclusivamente da API pública da Caixa e são
@@ -570,3 +570,41 @@ especiais; Super Sete permanece fora desses modelos. Não rejeitar um teste não
 prova aleatoriedade e resultados retrospectivos não demonstram poder preditivo.
 Fixe o desenho experimental antes de observar o teste. Repetir parâmetros
 até obter um resultado favorável não é comprovação estatística.
+
+## Otimização por limite (1.2.0)
+
+A nova página maximiza o número de cenários condicionais cobertos com até
+30 bilhetes, considerando a multiplicidade. Não confunde cobertura condicional
+com a probabilidade incondicional de acertos. O método combina três buscas
+gulosas determinísticas (inclusive ordem embaralhada com semente), busca local
+por troca de um bilhete e enumeração completa quando viável. O objetivo
+primário é o número de cenários que atingem a multiplicidade; o secundário
+heurístico é a soma dos níveis de cobertura. O verificador independente
+enumera todos os cenários. A prova de ótimo de cobertura só é exibida quando
+atinge cobertura integral/cota superior de incidências ou termina a enumeração
+completa de combinações de cardinalidade fixa; não prova mínimo de bilhetes
+nem capacidade preditiva. A monotonicidade permite completar até a cardinalidade
+limite sem diminuir cobertura.
+
+Limites: 3.000 candidatos antes de filtros, 30 bilhetes, multiplicidade até 5,
+600.000 avaliações heurísticas, até 20.000 combinações na busca exata (também
+limitada por custo estimado) e os limites do verificador combinatório.
+Disponível para Lotofácil, Mega-Sena, Quina e Dupla-Sena.
+
+## Gestão de experimentos (1.3.0)
+
+As quatro páginas de probabilidade de matrizes, diagnóstico temporal, laboratório
+de estratégias e otimização por limite permitem executar e salvar um relatório
+com nome. O servidor executa o cálculo e persiste o resultado, parâmetros e
+metadados numa tabela SQLite criada de forma idempotente. Não aceita um relatório
+arbitrário enviado pelo formulário. O registro é imutável e possui SHA-256 do
+JSON canônico; a leitura integral verifica a assinatura (integridade acidental,
+não assinatura criptográfica autenticada).
+
+A página Experimentos salvos lista e filtra por modalidade e tipo, apresenta
+indicadores, detalhes dos parâmetros e download integral JSON. A exclusão exige
+confirmação e CSRF. Limite de 50 relatórios e 32 MiB por modalidade, com até
+4 MiB por relatório. Nenhuma mudança nos concursos, matrizes ou perfis.
+Comparações entre configurações distintas não são testes estatísticos pareados;
+não são produzidos rankings preditivos. A exportação de um relatório salvo não
+reexecuta a análise, ao contrário do botão "Executar e salvar".
