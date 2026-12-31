@@ -13,6 +13,10 @@ from motor_combinatorio import (
     parametros_modalidade, desdobrar_completo, fechar_reduzido, verificar_matriz, filtrar_matriz,
 )
 from motor_estatistico import probabilidade_hipergeometrica
+from motor_otimizacao import otimizar_fechamento, reduzir_matriz
+from motor_matrizes import MODALIDADES_MATRIZES, MAX_TEXTO_MATRIZ, texto_matriz, ler_matriz, importar_documento
+from repositorio_matrizes import listar_matrizes, obter_matriz, salvar_matriz, excluir_matriz
+from motor_custos import MODALIDADES_CUSTOS, analisar_custos, ler_centavos, brl
 from motor_filtros import (MODALIDADES_FILTROS, TIPOS, COM_NUMEROS, COM_INDICE,
                             compilar_filtro, diagnosticar, limites_grade,
                             MAX_NOS, MAX_REGRAS, MAX_PROFUNDIDADE)
@@ -43,7 +47,7 @@ app = Flask(__name__)
 # Chave estável via variável de ambiente; uso local funciona sem configuração.
 app.secret_key = os.environ.get("LOTERIAS_SECRET_KEY") or secrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
-                  MAX_CONTENT_LENGTH=64 * 1024, MAX_FORM_MEMORY_SIZE=64 * 1024)
+                  MAX_CONTENT_LENGTH=256 * 1024, MAX_FORM_MEMORY_SIZE=256 * 1024)
 logging.basicConfig(level=logging.INFO)
 
 
@@ -351,7 +355,9 @@ BASE_HTML = """
           {% endif %}
           {% if modalidade in modalidades_fechamento %}
             <a href="{{ url_for('fechamento') }}" class="{{ 'ativo' if request.path == url_for('fechamento') else '' }}">Fechamentos</a>
+            <a href="{{ url_for('custos') }}" class="{{ 'ativo' if request.path == url_for('custos') else '' }}">Custos</a>
           {% endif %}
+          <a href="{{ url_for('matrizes') }}" class="{{ 'ativo' if request.path == url_for('matrizes') else '' }}">Matrizes</a>
           <a href="{{ url_for('monte_carlo') }}" class="{{ 'ativo' if request.path in (url_for('monte_carlo'), url_for('monte_carlo_temporal')) else '' }}">Monte Carlo</a>
           <a href="{{ url_for('backtest_temporal') }}" class="{{ 'ativo' if request.path == url_for('backtest_temporal') else '' }}">Backtest temporal</a>
           {% if modalidade != 'maismilionaria' %}
@@ -679,7 +685,11 @@ def pagina_sem_dados(cfg):
               <div class="desc-card">Simule a cobertura probabilística de matrizes sem usar o histórico.</div>
             </a>
           {% endif %}
+          {% if suporta_matrizes %}
+            <a class="card-clicavel" href="{{ url_for('matrizes') }}"><div class="icone">📁</div><div class="titulo-card">Matrizes salvas</div><div class="desc-card">Salve, importe e reutilize matrizes.</div></a>
+          {% endif %}
           {% if suporta_fechamento %}
+            <a class="card-clicavel" href="{{ url_for('custos') }}"><div class="icone">🧮</div><div class="titulo-card">Custos e premiações</div><div class="desc-card">Modelo matemático com valores informados.</div></a>
             <a class="card-clicavel" href="{{ url_for('fechamento') }}">
               <div class="icone">🧩</div>
               <div class="titulo-card">Fechamentos combinatórios</div>
@@ -689,6 +699,7 @@ def pagina_sem_dados(cfg):
         </div>
         """,
         nome=cfg["nome"],
+        suporta_matrizes=modalidade_atual() in MODALIDADES_MATRIZES,
         suporta_fechamento=modalidade_atual() in MODALIDADES_FECHAMENTO,
         suporta_filtros=modalidade_atual() in MODALIDADES_FILTROS,
         aviso=alerta("Nenhum sorteio foi carregado ainda para esta modalidade.", tipo="aviso"),
@@ -816,6 +827,10 @@ def menu():
     ]
     if mod in MODALIDADES_FILTROS:
         ferramentas_itens.append(card("editor_filtros", "⚙️", "Editor de filtros", "Perfis reutilizáveis, grupos lógicos e diagnóstico."))
+    if mod in MODALIDADES_MATRIZES:
+        ferramentas_itens.append(card("matrizes", "📁", "Matrizes salvas", "Importe, salve e reutilize seus jogos."))
+    if mod in MODALIDADES_CUSTOS:
+        ferramentas_itens.append(card("custos", "🧮", "Custos e premiações", "Dimensionamento e apuração por cenário informado."))
     if mod in MODALIDADES_FECHAMENTO:
         ferramentas_itens.append(card("fechamento", "🧩", "Fechamentos", "Desdobramentos e cobertura combinatória exata."))
     if mod != "maismilionaria":
@@ -1941,6 +1956,147 @@ def editor_filtros():
     return render_pagina("Editor de filtros", conteudo, mod, cfg["nome"])
 
 
+def _matriz_selecionada(mod, chave="matriz_id"):
+    valor = request.args.get(chave, "").strip()
+    return obter_matriz(mod, int(valor)) if valor else None
+
+
+@app.route("/matrizes", methods=["GET", "POST"])
+def matrizes():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_MATRIZES:
+        return pagina_nao_disponivel(cfg, "Super Sete exige uma matriz por coluna.")
+    valores = {"matriz_id":"", "nome":"", "matriz":"", "contexto":""}
+    erro = None
+    try:
+        if request.method == "GET":
+            selecionada = _matriz_selecionada(mod)
+            if selecionada:
+                valores = {"matriz_id":str(selecionada["id"]), "nome":selecionada["nome"],
+                           "matriz":texto_matriz(selecionada["jogos"]),
+                           "contexto":json.dumps(selecionada["contexto"],ensure_ascii=False) if selecionada["contexto"] else ""}
+        else:
+            valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
+            acao = request.form.get("acao","")
+            if acao == "excluir":
+                excluir_matriz(mod,int(valores["matriz_id"]))
+                return redirect(url_for("matrizes"))
+            if acao == "importar":
+                texto = request.form.get("importacao","").strip()
+                arquivo = request.files.get("arquivo")
+                if arquivo and arquivo.filename:
+                    if texto:
+                        raise ValueError("Escolha arquivo ou texto, não ambos.")
+                    try:
+                        texto = arquivo.stream.read(MAX_TEXTO_MATRIZ*4+1).decode("utf-8-sig").strip()
+                    except UnicodeDecodeError:
+                        raise ValueError("Use arquivo UTF-8.") from None
+                if not texto or len(texto)>MAX_TEXTO_MATRIZ:
+                    raise ValueError("Importação vazia ou acima do limite.")
+                if texto.startswith("{"):
+                    doc = importar_documento(mod,texto)
+                    pid = salvar_matriz(mod,valores["nome"] or doc["nome"],doc["jogos"],doc["contexto"])
+                else:
+                    pid = salvar_matriz(mod,valores["nome"],ler_matriz(texto))
+                return redirect(url_for("matrizes",matriz_id=pid))
+            if acao not in ("salvar","salvar_novo"):
+                raise ValueError("Operação desconhecida.")
+            if len(valores["contexto"])>2000:
+                raise ValueError("Contexto de fechamento acima do limite.")
+            contexto = json.loads(valores["contexto"]) if valores["contexto"] else None
+            pid = int(valores["matriz_id"]) if acao=="salvar" and valores["matriz_id"] else None
+            pid = salvar_matriz(mod,valores["nome"],ler_matriz(valores["matriz"]),contexto,pid)
+            return redirect(url_for("matrizes",matriz_id=pid))
+    except (ValueError,RecursionError) as exc:
+        erro = "JSON de contexto inválido ou profundo demais." if isinstance(exc,(json.JSONDecodeError,RecursionError)) else str(exc)
+    conteudo = render_template("matrizes.html",cfg=cfg,modalidade=mod,matrizes=listar_matrizes(mod),
+                               valores=valores,erro=erro,max_texto=MAX_TEXTO_MATRIZ,
+                               suporta_fechamento=mod in MODALIDADES_FECHAMENTO,
+                               suporta_custos=mod in MODALIDADES_CUSTOS)
+    return render_pagina("Matrizes salvas",conteudo,mod,cfg["nome"])
+
+
+@app.route("/matrizes/<int:matriz_id>/exportar/<formato>")
+def exportar_matriz(matriz_id,formato):
+    mod=modalidade_atual()
+    if mod not in MODALIDADES_MATRIZES or formato not in ("json","txt"):
+        abort(404)
+    try:
+        doc=obter_matriz(mod,matriz_id)
+    except ValueError:
+        abort(404)
+    doc.pop("id")
+    nome=f"matriz-{mod}-{matriz_id}"
+    if formato=="json":
+        return _download_json(doc,nome+".json")
+    from flask import Response
+    return Response(texto_matriz(doc["jogos"])+"\n",mimetype="text/plain",
+                    headers={"Content-Disposition":f'attachment; filename="{nome}.txt"',"Cache-Control":"no-store"})
+
+
+@app.route("/custos",methods=["GET","POST"])
+def custos():
+    ok,resp=garantir_modalidade()
+    if not ok:
+        return resp
+    mod=modalidade_atual()
+    cfg=LOTERIAS[mod]
+    if mod not in MODALIDADES_CUSTOS:
+        return pagina_nao_disponivel(cfg,"O modelo de subapostas está disponível para Lotofácil, Mega-Sena, Quina e Dupla-Sena.")
+    d=2 if mod=="duplasena" else 1
+    faixas=cfg["faixas_premio"]
+    valores={"matriz":"","preco":"","concursos":"1","concurso":"","resultado_1":"","resultado_2":""}
+    valores.update({f"premio_{s}_{a}":"" for s in range(1,d+1) for a in faixas})
+    resultado=erro=None
+    fonte_resultados=None
+    try:
+        if request.method=="GET":
+            doc=_matriz_selecionada(mod)
+            if doc:
+                valores["matriz"]=texto_matriz(doc["jogos"])
+        else:
+            valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
+            acao=request.form.get("acao","executar")
+            if acao not in ("executar","exportar"):
+                raise ValueError("Operação desconhecida.")
+            jogos=ler_matriz(valores["matriz"])
+            tabelas=[{a:ler_centavos(valores[f"premio_{s}_{a}"],False) for a in faixas} for s in range(1,d+1)]
+            campos=[valores[f"resultado_{s}"] for s in range(1,d+1)]
+            resultados=None
+            if valores["concurso"]:
+                if any(campos):
+                    raise ValueError("Escolha um concurso local ou dezenas manuais, não ambos.")
+                c=int(valores["concurso"])
+                if not 1<=c<=2**31-1:
+                    raise ValueError("Concurso inválido.")
+                with conectar() as conn:
+                    rows=conn.execute("""SELECT numero_sorteio,bolas,origem FROM sorteios
+                                         WHERE modalidade=? AND concurso=? ORDER BY numero_sorteio""",(mod,str(c))).fetchall()
+                if [r[0] for r in rows]!=list(range(1,d+1)):
+                    raise ValueError("Concurso não encontrado ou incompleto no banco local.")
+                resultados=[json.loads(r[1]) for r in rows]
+                fonte_resultados={"concurso":c,"origens":[r[2] for r in rows]}
+            elif any(campos):
+                if not all(campos):
+                    raise ValueError("Informe todos os sorteios manuais.")
+                resultados=[[int(n) for n in campo.split()] for campo in campos]
+                fonte_resultados={"concurso":None,"origens":["manual"]*d}
+            resultado=analisar_custos(mod,jogos,ler_centavos(valores["preco"]),int(valores["concursos"]),tabelas,resultados)
+            resultado["fonte_resultados"]=fonte_resultados
+            if acao=="exportar":
+                return _download_json(resultado,f"custos-{mod}.json")
+    except ValueError as exc:
+        erro=str(exc)
+    conteudo=render_template("custos.html",cfg=cfg,modalidade=mod,valores=valores,resultado=resultado,
+                              erro=erro,faixas=faixas,sorteios=range(1,d+1),brl=brl,max_texto=MAX_TEXTO_MATRIZ,
+                              matrizes=listar_matrizes(mod))
+    return render_pagina("Custos e premiações",conteudo,mod,cfg["nome"])
+
+
 @app.route("/fechamento", methods=["GET", "POST"])
 def fechamento():
     ok, resp = garantir_modalidade()
@@ -1956,6 +2112,23 @@ def fechamento():
                "acertos": str(min(cfg["faixas_premio"])),
                "multiplicidade": "1", "limite": str(MAX_JOGOS), "matriz": "", "perfil_id": ""}
     p = resultado = erro = prob_condicao = None
+    aviso_matriz = None
+    if request.method == "GET":
+        try:
+            doc = _matriz_selecionada(mod)
+            if doc:
+                valores["matriz"] = texto_matriz(doc["jogos"])
+                contexto = doc["contexto"]
+                valores["dezenas"] = str(len(doc["jogos"][0]))
+                if contexto:
+                    valores.update(universo=" ".join(map(str,contexto["universo"])),
+                                   condicao=str(contexto["condicao"]),acertos=str(contexto["acertos"]),
+                                   multiplicidade=str(contexto["multiplicidade"]))
+                else:
+                    valores["universo"]=" ".join(map(str,sorted({n for j in doc["jogos"] for n in j})))
+                    aviso_matriz="Matriz sem contexto: universo preenchido pela união das dezenas; revise condição e meta."
+        except ValueError as exc:
+            erro=str(exc)
     if request.method == "POST":
         valores.update({chave: request.form.get(chave, padrao).strip()
                         for chave, padrao in valores.items()})
@@ -1976,17 +2149,24 @@ def fechamento():
                 resultado = desdobrar_completo(p, int(valores["limite"]))
             elif acao == "reduzido":
                 resultado = fechar_reduzido(p, int(valores["limite"]), filtro=filtro)
-            elif acao in ("verificar", "filtrar"):
+            elif acao == "otimizar":
+                resultado = otimizar_fechamento(p,int(valores["limite"]),filtro=filtro)
+            elif acao in ("verificar", "filtrar", "reduzir_matriz"):
                 if acao == "filtrar" and filtro is None:
                     raise ValueError("Selecione um perfil para filtrar a matriz.")
                 if not valores["matriz"]:
                     raise ValueError("Informe pelo menos um bilhete para verificar.")
                 jogos = [[int(n) for n in linha.split()] for linha in valores["matriz"].splitlines() if linha.strip()]
-                resultado = filtrar_matriz(p, jogos, filtro) if acao == "filtrar" else verificar_matriz(p, jogos)
+                if acao == "filtrar":
+                    resultado = filtrar_matriz(p,jogos,filtro)
+                elif acao == "reduzir_matriz":
+                    resultado = reduzir_matriz(p,jogos)
+                else:
+                    resultado = verificar_matriz(p,jogos)
             elif acao != "dimensionar":
                 raise ValueError("Operação de fechamento desconhecida.")
             if resultado is not None:
-                if acao == "filtrar":
+                if acao in ("filtrar", "reduzir_matriz"):
                     resultado["matriz_filtrada"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
                 else:
                     valores["matriz"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
@@ -1998,7 +2178,10 @@ def fechamento():
                                sorteadas=cfg["qtd_dezenas_sorteio"], duplasena=mod == "duplasena",
                                p=p, prob_condicao=prob_condicao, resultado=resultado, erro=erro,
                                max_jogos=MAX_JOGOS, max_cenarios=MAX_CENARIOS,
-                               max_intersecoes=MAX_INTERSECOES, perfis=listar_perfis(mod))
+                               max_intersecoes=MAX_INTERSECOES, perfis=listar_perfis(mod),
+                               matrizes=listar_matrizes(mod),aviso_matriz=aviso_matriz,
+                               matriz_salvar=texto_matriz(resultado["jogos"]) if resultado and resultado["jogos"] else "",
+                               contexto_salvar=p.__dict__ if p and resultado and resultado["jogos"] else None)
     return render_pagina("Fechamentos", conteudo, mod, cfg["nome"])
 
 
@@ -2018,6 +2201,7 @@ def gerador():
         return pagina_nao_disponivel(cfg, 'Esta ferramenta não se aplica à Super Sete, que tem 7 colunas independentes em vez de um conjunto único de números.')
 
     resultado_html = ""
+    matriz_salvar = ""
     valores_form = {
         "quantidade_jogos": "3",
         "numeros_por_jogo": str(cfg["aposta_min"]),
@@ -2068,6 +2252,7 @@ def gerador():
                     filtro=filtro,
                 )
                 partes = []
+                matriz_salvar = texto_matriz([j["numeros"] for j in resultado["jogos"]])
                 if not resultado["jogos"]:
                     partes.append(alerta("Nenhum jogo pôde ser gerado com esses filtros.", tipo="aviso"))
                 for i, j in enumerate(resultado["jogos"], start=1):
@@ -2136,6 +2321,8 @@ def gerador():
         perfis=listar_perfis(modalidade_atual()),
         resultado_html=resultado_html,
     )
+    if matriz_salvar and modalidade_atual() in MODALIDADES_MATRIZES:
+        conteudo += render_template("_salvar_matriz.html",matriz_salvar=matriz_salvar,contexto_salvar=None)
     return render_pagina("Gerador de Jogos", conteudo, modalidade_atual(), cfg["nome"])
 
 
@@ -2159,6 +2346,7 @@ def gerador_estatistico():
         return pagina_nao_disponivel(cfg, 'Esta ferramenta não se aplica à Super Sete, que tem 7 colunas independentes em vez de um conjunto único de números.')
 
     resultado_html = ""
+    matriz_salvar = ""
     valores_form = {
         "quantidade_jogos": "3",
         "numeros_por_jogo": str(cfg["aposta_min"]),
@@ -2208,6 +2396,7 @@ def gerador_estatistico():
                     filtro=filtro,
                 )
                 partes = []
+                matriz_salvar = texto_matriz([j["numeros"] for j in resultado["jogos"]])
                 if not resultado["jogos"]:
                     partes.append(alerta("Nenhum jogo pôde ser gerado com esses filtros.", tipo="aviso"))
                 for i, j in enumerate(resultado["jogos"], start=1):
@@ -2296,6 +2485,8 @@ def gerador_estatistico():
         perfis=listar_perfis(modalidade_atual()),
         resultado_html=resultado_html,
     )
+    if matriz_salvar and modalidade_atual() in MODALIDADES_MATRIZES:
+        conteudo += render_template("_salvar_matriz.html",matriz_salvar=matriz_salvar,contexto_salvar=None)
     return render_pagina("Gerador Estatístico", conteudo, modalidade_atual(), cfg["nome"])
 
 
@@ -2341,6 +2532,16 @@ def monte_carlo():
     valores = {"matriz_a":"", "matriz_b":"", "sorteios":"10000",
                "meta":_valores_backtest(cfg, 0)["meta"], "semente":"42"}
     resultado = erro = None
+    if request.method=="GET":
+        try:
+            for chave,campo in (("matriz_id","matriz_a"),("matriz_b_id","matriz_b")):
+                doc=_matriz_selecionada(mod,chave)
+                if doc:
+                    if len(doc["jogos"])>MAX_BILHETES_MATRIZ:
+                        raise ValueError(f"Monte Carlo aceita até {MAX_BILHETES_MATRIZ} bilhetes por matriz.")
+                    valores[campo]=texto_matriz(doc["jogos"])
+        except ValueError as exc:
+            erro=str(exc)
     if request.method == "POST":
         valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
         try:
@@ -2360,7 +2561,7 @@ def monte_carlo():
             erro = str(exc)
     conteudo = render_template("monte_carlo.html",cfg=cfg,modalidade=mod,valores=valores,
                                resultado=resultado,erro=erro,min_sorteios=MIN_SORTEIOS,
-                               max_sorteios=MAX_SORTEIOS,max_bilhetes=MAX_BILHETES_MATRIZ)
+                               max_sorteios=MAX_SORTEIOS,max_bilhetes=MAX_BILHETES_MATRIZ,matrizes=listar_matrizes(mod))
     return render_pagina("Monte Carlo",conteudo,mod,cfg["nome"])
 
 

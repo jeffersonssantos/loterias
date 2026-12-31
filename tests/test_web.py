@@ -157,6 +157,7 @@ class WebTest(unittest.TestCase):
             r=self.client.post(rota,data={"_csrf":token,"perfil_id":pid,
                 "quantidade_jogos":"1","numeros_por_jogo":"15","estrategia":"aleatorio"})
             self.assertIn("Candidatos rejeitados pelo perfil: 0",r.get_data(as_text=True))
+            self.assertIn("Salvar matriz",r.get_data(as_text=True))
         self.client.get("/set/megasena")
         r=self.client.get(f"/filtros?perfil={pid}")
         self.assertIn("Perfil não encontrado",r.get_data(as_text=True))
@@ -292,6 +293,82 @@ class WebTest(unittest.TestCase):
         self.assertIn("Simular esta configuração",r.get_data(as_text=True))
         self.client.get("/set/supersete")
         self.assertIn("Não disponível",self.client.get("/monte-carlo-temporal").get_data(as_text=True))
+
+    def test_otimizacao_e_reducao_na_interface(self):
+        from itertools import combinations
+        self.client.get("/set/megasena")
+        self.client.get("/fechamento")
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        form={"_csrf":token,"universo":"1 2 3 4 5 6 7","dezenas":"6",
+              "condicao":"6","acertos":"5","multiplicidade":"1","limite":"7"}
+        r=self.client.post("/fechamento",data={**form,"acao":"otimizar"})
+        html=r.get_data(as_text=True)
+        self.assertEqual(r.status_code,200)
+        for esperado in ("Comparação das buscas","Prova:","100.000000%","Salvar matriz",'name="contexto"'):
+            self.assertIn(esperado,html)
+        matriz="\n".join(" ".join(map(str,j)) for j in combinations(range(1,8),6))
+        r=self.client.post("/fechamento",data={**form,"acao":"reduzir_matriz","matriz":matriz})
+        html=r.get_data(as_text=True)
+        self.assertIn("Matriz reduzida",html)
+        self.assertIn("Bilhetes excluídos: 6",html)
+        self.assertIn(matriz,html)
+
+    def test_matrizes_fluxo_web_e_custos(self):
+        import io
+        import json
+        from repositorio_matrizes import listar_matrizes
+        self.client.get("/set/megasena")
+        menu=self.client.get("/menu").get_data(as_text=True)
+        self.assertIn("Matrizes salvas",menu)
+        self.assertIn("Custos e premiações",menu)
+        self.assertEqual(self.client.get("/matrizes").status_code,200)
+        self.assertEqual(self.client.get("/custos").status_code,200)
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        matriz="01 02 03 04 05 06"
+        ctx={"universo":[1,2,3,4,5,6,7],"dezenas_por_jogo":6,"condicao":6,"acertos":5,"multiplicidade":1}
+        form={"_csrf":token,"acao":"salvar","nome":"Minha matriz","matriz":matriz,"contexto":json.dumps(ctx)}
+        self.assertEqual(self.client.post("/matrizes",data={"acao":"salvar"}).status_code,400)
+        self.assertEqual(self.client.post("/custos",data={"acao":"executar"}).status_code,400)
+        r=self.client.post("/matrizes",data=form,follow_redirects=True)
+        self.assertIn("Minha matriz",r.get_data(as_text=True))
+        mid=listar_matrizes("megasena")[0]["id"]
+        self.assertIn(matriz,self.client.get(f"/fechamento?matriz_id={mid}").get_data(as_text=True))
+        self.assertIn("1 2 3 4 5 6 7",self.client.get(f"/fechamento?matriz_id={mid}").get_data(as_text=True))
+        self.assertIn(matriz,self.client.get(f"/custos?matriz_id={mid}").get_data(as_text=True))
+        self.assertIn(matriz,self.client.get(f"/monte-carlo?matriz_id={mid}&matriz_b_id={mid}").get_data(as_text=True))
+        doc=self.client.get(f"/matrizes/{mid}/exportar/json")
+        self.assertTrue(doc.is_json)
+        self.assertEqual(doc.json["contexto"],ctx)
+        self.assertNotIn("id",doc.json)
+        self.assertEqual(self.client.get(f"/matrizes/{mid}/exportar/txt").get_data(as_text=True),matriz+"\n")
+        r=self.client.post("/matrizes",data={"_csrf":token,"acao":"importar","nome":"Cópia",
+                           "arquivo":(io.BytesIO(doc.data),"matriz.json")},follow_redirects=True)
+        self.assertIn("Cópia",r.get_data(as_text=True))
+        self.assertEqual(len(listar_matrizes("megasena")),2)
+        core._gravar_concurso_api("megasena",{"concurso":"1","data":"01/01/2026","bolas":list(range(1,7))},1)
+        custo={"_csrf":token,"acao":"executar","matriz":matriz,"preco":"6,00","concursos":"2",
+               "concurso":"1","premio_1_4":"0","premio_1_5":"0","premio_1_6":"10"}
+        r=self.client.post("/custos",data=custo)
+        html=r.get_data(as_text=True)
+        self.assertIn("Concurso local 1",html)
+        self.assertIn("R$ 12,00",html)
+        self.assertIn("R$ 4,00",html)
+        r=self.client.post("/custos",data={**custo,"acao":"exportar"})
+        self.assertTrue(r.is_json)
+        self.assertEqual(r.json["saldo_apurado_centavos"],400)
+        self.assertEqual(r.json["fonte_resultados"]["origens"],["api"])
+        r=self.client.post("/custos",data={**custo,"concurso":"999"})
+        self.assertIn("Concurso não encontrado",r.get_data(as_text=True))
+        self.client.get("/set/quina")
+        self.assertEqual(self.client.get(f"/matrizes/{mid}/exportar/json").status_code,404)
+        self.client.get("/set/megasena")
+        self.assertEqual(self.client.post("/matrizes",data={"_csrf":token,"acao":"excluir","matriz_id":mid}).status_code,302)
+        self.assertEqual(len(listar_matrizes("megasena")),1)
+        self.client.get("/set/supersete")
+        self.assertIn("Não disponível",self.client.get("/matrizes").get_data(as_text=True))
+        self.assertIn("Não disponível",self.client.get("/custos").get_data(as_text=True))
 
 
 if __name__ == "__main__":
