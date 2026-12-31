@@ -1,0 +1,180 @@
+# Loterias
+
+Aplicação Flask para conferência e análise histórica das modalidades da Caixa.
+Os novos resultados vêm exclusivamente da API pública da Caixa e são
+persistidos localmente em SQLite. As estatísticas são descritivas; não há
+promessa de previsão ou vantagem de aposta.
+
+## Instalação (Windows / PowerShell)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe app_web.py
+```
+
+Abra http://127.0.0.1:5000. O servidor de desenvolvimento é destinado **somente
+ao uso local**. Não exponha à internet.
+
+## Banco de dados
+
+- `data/loterias.db`: banco de trabalho, ignorado pelo Git. Contém os resultados,
+  a origem, as falhas de sincronização e registros em quarentena.
+- `loterias.db` na raiz: base histórica versionada, usada como fonte de
+  inicialização somente quando não existe banco de trabalho. A criação utiliza
+  backup SQLite e não altera o original. Em Windows, use uma pasta local em
+  volume NTFS, que permite a publicação atômica da cópia.
+- `LOTERIAS_DB_PATH`: caminho alternativo (opcional). Quando aponta para outro
+  arquivo, ele é utilizado diretamente; não se faz uma cópia da base histórica.
+- `data/backups/`: cópias realizadas antes de migrar um esquema antigo.
+
+A migração preserva registros inválidos ou conflitantes em
+`sorteios_quarentena`. Os registros antigos da Super Sete cuja ordem das
+colunas não pode ser verificada são isolados para recuperação pela API.
+Resultados válidos anteriores são preservados, marcados com sua origem real
+e progressivamente confirmados pela Caixa; não são tratados como confirmados
+sem consulta. Dados divergentes são corrigidos pela API, preservando a
+versão anterior em quarentena.
+
+Se já houver um banco de teste mais atualizado, encerre o servidor e as
+sincronizações antes de copiá-lo para `data/loterias.db` (antes da primeira
+inicialização, ou faça backup do banco de trabalho existente antes de
+substituí-lo). Nunca sobrescreva um banco sem verificar seu conteúdo.
+Para voltar ao caminho padrão, remova a variável `LOTERIAS_DB_PATH` do terminal:
+
+```powershell
+Remove-Item Env:LOTERIAS_DB_PATH -ErrorAction SilentlyContinue
+```
+
+## Sincronização
+
+Consulte o estado local das nove modalidades sem acessar a internet:
+
+```powershell
+.\.venv\Scripts\python.exe sincronizar.py todas --status
+```
+
+Atualize um lote de uma modalidade ou de todas elas:
+
+```powershell
+.\.venv\Scripts\python.exe sincronizar.py megasena --limite 50 --lotes 1
+.\.venv\Scripts\python.exe sincronizar.py todas --limite 50 --lotes 1
+```
+
+Para recuperar todas as lacunas e confirmar os resultados históricos:
+
+```powershell
+.\.venv\Scripts\python.exe sincronizar.py todas --completo --limite 50 --intervalo 0.5
+```
+
+O modo completo prioriza lacunas e depois confirma o histórico. Cada concurso
+é gravado em uma transação própria; na Dupla-Sena, os dois sorteios são
+gravados juntos. O terminal mostra o progresso por lote. É possível interromper
+com Ctrl+C e retomar executando o mesmo comando. A aplicação web consulta
+somente o banco para as análises; seu botão de atualização executa um lote.
+Para operações demoradas, use o terminal.
+
+- O limite controla concursos processados por lote (1 a 200); o último
+  concurso disponível é consultado no início de cada lote.
+- O intervalo reduz a frequência das requisições (padrão: 0,5 segundo).
+  Há tentativas limitadas com backoff no cliente HTTP.
+- Falhas são registradas e podem ser recuperadas em novas execuções. Um lote
+  pausa após três falhas consecutivas. Se não houver progresso, ou a consulta
+  inicial falhar, a modalidade é pausada; as demais continuam.
+- A coluna `lacunas` indica concursos ausentes até o último número conhecido
+  na API; `a confirmar` indica concursos completos ainda sem confirmação pela
+  API. O último número conhecido pode estar desatualizado se o serviço falhar.
+- A sincronização retorna 0 quando o histórico solicitado está completo, 1
+  quando restam pendências ou falhas e 130 quando interrompida. O modo
+  `--status` retorna 0 quando a consulta local é bem-sucedida.
+
+## Motor de fechamentos combinatórios
+
+Selecione Lotofácil, Mega-Sena, Quina ou Dupla-Sena e abra **Fechamentos**
+no menu. Esta ferramenta funciona inclusive sem histórico local; não usa a
+API para gerar ou validar matrizes.
+
+- **Dimensionar:** calcula o número de combinações e cenários, o limite
+  inferior matemático de bilhetes e a probabilidade da condição em um
+  modelo uniforme.
+- **Desdobrar completo:** enumera todas as combinações do tamanho escolhido.
+  Se exceder o limite, não gera uma matriz truncada.
+- **Gerar reduzido:** busca uma cobertura múltipla com greedy determinístico,
+  retira bilhetes redundantes quando há cobertura integral e verifica todos
+  os cenários de maneira independente. Não promete o tamanho mínimo global.
+- **Verificar matriz:** recebe bilhetes distintos, um por linha, e devolve
+  cobertura exata, cenários descobertos, distribuição dos melhores acertos
+  e menor multiplicidade da meta. Bilhetes inválidos ou duplicados são rejeitados.
+
+Defina um universo U de dezenas, tamanho k do bilhete, condição c, meta g
+e multiplicidade m. A cobertura é integral se, para C(v,c) cenários de c
+dezenas do universo (v = |U|), houver pelo menos m bilhetes distintos com
+interseção de pelo menos g dezenas em **cada** cenário. Por monotonicidade,
+isso é suficiente quando ao menos c dezenas do resultado estiverem no
+universo escolhido. Na Dupla-Sena, a condição vale por sorteio. Cobertura
+parcial não é garantia de acerto, e nenhuma cobertura equivale a garantia
+de prêmio, probabilidade de lucro ou recomendação de apostas.
+
+O limite inferior de contagem considera o máximo de cenários que um único
+bilhete pode cobrir. Só é possível declarar tamanho mínimo comprovado se
+uma matriz integral atingir essa cota inferior. Limites de execução local:
+1.000 bilhetes, 20.000 candidatos, 20.000 cenários, 6 milhões de
+interseções por verificação/busca e 6 milhões de avaliações greedy. Os
+limites são rejeitados ou sinalizados como busca parcial; não se confunde
+uma estimativa com cobertura exata. As matrizes podem ser copiadas do campo
+de texto; salvamento e gerenciador de perfis ficam para outra fase.
+
+## Revisão matemática
+
+A matemática sem acesso ao banco foi separada em
+`motor_estatistico.py`; o motor combinatório está em
+`motor_combinatorio.py`. O projeto continua sem dependências de cálculo
+externas. O teste marginal usa a estatística de Pearson multiplicada por
+(N-1)/(N-K), compensando a covariância negativa de uma amostra uniforme
+sem reposição de K dezenas dentre N. O p-valor usa a cauda qui-quadrado
+assintótica com N-1 graus de liberdade; é omitido se as contagens esperadas
+de ocorrências ou não ocorrências forem menores que 5. O indicador de pares
+é a razão entre a coocorrência observada e K(K-1)/(N(N-1)).
+A repetição consecutiva não atravessa lacunas e compara o mesmo sorteio
+da Dupla-Sena em concursos adjacentes. A avaliação fixa usa o mesmo
+snapshot para o numerador e denominador e distingue sorteios de concursos.
+Excluir combinações já sorteadas é uma escolha opcional, desativada por
+padrão porque não melhora a probabilidade teórica.
+
+## Segurança e configuração
+
+- `LOTERIAS_SECRET_KEY`: opcional para uso local; configure uma chave aleatória
+  estável para preservar sessões entre reinícios.
+- `LOTERIAS_DB_PATH`: caminho alternativo do banco, conforme descrito acima.
+
+Os formulários POST utilizam token CSRF. O debug está desativado e o servidor
+escuta apenas em localhost. Autenticação administrativa, limitação de
+requisições de usuários e configuração de produção ficam para etapas posteriores.
+
+## Testes automatizados
+
+```powershell
+.\.venv\Scripts\python.exe -W error::ResourceWarning -m unittest discover -s tests -v
+```
+
+Os testes utilizam bancos temporários e respostas simuladas da API; não
+modificam o banco de trabalho nem dependem de chamadas externas.
+
+## Limitações conhecidas
+
+- A cobertura depende da disponibilidade e do formato da API pública da
+  Caixa, que não oferece contrato estável. Na validação realizada pelo
+  mantenedor, oito modalidades responderam, mas a Super Sete retornou HTTP
+  500. Não são inventados resultados nem usados provedores não verificados.
+- A conferência de apostas múltiplas ainda não calcula multiplicidade de
+  prêmios, e Time do Coração, Mês da Sorte e geradores completos de modalidades
+  especiais ainda não estão implementados.
+- O qui-quadrado ajustado é assintótico e avalia apenas uniformidade marginal.
+  A razão observado/esperado de pares usa a referência uniforme sem reposição.
+  Ambos são exploratórios e dependem da qualidade e cobertura do histórico.
+- Backtesting temporal de estratégias, Monte Carlo, custos e multiplicidade
+  de prêmios efetivos continuam em etapas posteriores. A ferramenta atual
+  avalia somente um jogo fixo retrospectivamente.
+- Os fechamentos iniciais contemplam Lotofácil, Mega-Sena, Quina e Dupla-Sena.
+  Outras modalidades exigem regras específicas de bilhete e premiação.

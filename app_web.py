@@ -1,15 +1,22 @@
 from collections import Counter
 import json
+import logging
+import os
+import secrets
 
-from flask import Flask, request, redirect, url_for, render_template_string, session
+from flask import Flask, request, redirect, url_for, render_template, render_template_string, session, abort
 from markupsafe import escape
 
 from config_loterias import LOTERIAS
+from motor_combinatorio import (
+    MODALIDADES_FECHAMENTO, MAX_JOGOS, MAX_CENARIOS, MAX_INTERSECOES,
+    parametros_modalidade, desdobrar_completo, fechar_reduzido, verificar_matriz,
+)
+from motor_estatistico import probabilidade_hipergeometrica
 from loterias_core import (
     inicializar_banco,
-    sincronizar_se_necessario,
-    contar_sorteios,
-    mtime_arquivo,
+    assinatura_dados,
+    status_sincronizacao,
     buscar_acertos,
     computar_analises,
     atualizar_via_api_caixa,
@@ -23,9 +30,30 @@ from loterias_core import (
 )
 
 app = Flask(__name__)
-# Necessário para usar session. Em produção, defina isso via variável de
-# ambiente em vez de deixar fixo no código.
-app.secret_key = "troque-esta-chave-em-producao"
+# Chave estável via variável de ambiente; uso local funciona sem configuração.
+app.secret_key = os.environ.get("LOTERIAS_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  MAX_CONTENT_LENGTH=64 * 1024, MAX_FORM_MEMORY_SIZE=64 * 1024)
+logging.basicConfig(level=logging.INFO)
+
+
+def csrf_token():
+    if "_csrf" not in session:
+        session["_csrf"] = secrets.token_urlsafe(32)
+    return session["_csrf"]
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+
+@app.before_request
+def verificar_csrf():
+    if request.method == "POST":
+        esperado = session.get("_csrf", "")
+        recebido = request.form.get("_csrf", "")
+        if not esperado or not secrets.compare_digest(esperado.encode(), recebido.encode()):
+            abort(400, description="Formulário inválido ou sessão expirada. Recarregue a página.")
+
 
 # Garante que as tabelas do SQLite existem antes de qualquer requisição.
 inicializar_banco()
@@ -308,6 +336,9 @@ BASE_HTML = """
         {% else %}
           <a href="{{ url_for('gerador') }}" class="{{ 'ativo' if request.path == url_for('gerador') else '' }}">Gerador</a>
           <a href="{{ url_for('gerador_estatistico') }}" class="{{ 'ativo' if request.path == url_for('gerador_estatistico') else '' }}">Gerador Estatístico</a>
+          {% if modalidade in modalidades_fechamento %}
+            <a href="{{ url_for('fechamento') }}" class="{{ 'ativo' if request.path == url_for('fechamento') else '' }}">Fechamentos</a>
+          {% endif %}
           {% if modalidade != 'maismilionaria' %}
             <a href="{{ url_for('backtest') }}" class="{{ 'ativo' if request.path == url_for('backtest') else '' }}">Backtest</a>
           {% endif %}
@@ -395,6 +426,7 @@ def render_pagina(titulo, conteudo_html, modalidade=None, modalidade_nome=""):
         modalidade=modalidade,
         modalidade_nome=modalidade_nome,
         icone=ICONE_MODALIDADE.get(modalidade, "🎲"),
+        modalidades_fechamento=MODALIDADES_FECHAMENTO,
     )
 
 
@@ -402,7 +434,7 @@ def render_pagina(titulo, conteudo_html, modalidade=None, modalidade_nome=""):
 # Estas funções constroem HTML a partir de dados já calculados (números,
 # contagens, textos formatados internamente). Qualquer texto que não seja
 # um número formatado por nós passa por `escape()` antes de entrar no
-# HTML, mesmo vindo de fontes "confiáveis" como o Excel/API — defesa em
+# HTML, mesmo vindo de fontes "confiáveis" como a API — defesa em
 # profundidade.
 
 def bolinhas(numeros, destaque=None, frias=None):
@@ -423,7 +455,7 @@ def bolinhas(numeros, destaque=None, frias=None):
 def bolinhas_com_copiar(numeros, **kwargs):
     """Igual a `bolinhas()`, mas com um botão para copiar os números para a área de transferência."""
     texto_numeros = " ".join(str(n) for n in numeros)
-    texto_js = json.dumps(texto_numeros)
+    texto_js = escape(json.dumps(texto_numeros))
     botao = f'<button type="button" class="btn-copiar" onclick="copiarJogo(this, {texto_js})">📋 Copiar</button>'
     return f'<div class="linha-jogo-topo">{bolinhas(numeros, **kwargs)}{botao}</div>'
 
@@ -434,19 +466,22 @@ def registrar_historico(numeros):
     recente primeiro), para exibir como atalhos em "Jogos recentes".
     """
     texto = " ".join(str(n) for n in sorted(numeros))
-    lista = session.get("historico_numeros", [])
-    lista = [x for x in lista if x != texto]
-    lista.insert(0, texto)
-    session["historico_numeros"] = lista[:8]
+    mod = modalidade_atual()
+    lista = session.get("historico_numeros_v2", [])
+    registro = [mod, texto]
+    lista = [x for x in lista if x != registro]
+    lista.insert(0, registro)
+    session["historico_numeros_v2"] = lista[:8]
 
 
 def historico_html():
     """Renderiza os jogos recentes da sessão como chips clicáveis (preenchem o campo)."""
-    lista = session.get("historico_numeros", [])
+    lista = [texto for mod, texto in session.get("historico_numeros_v2", [])
+             if mod == modalidade_atual()]
     if not lista:
         return ""
     chips = "".join(
-        f'<button type="button" class="chip-historico" onclick="preencherNumeros({json.dumps(texto)})">{escape(texto)}</button>'
+        f'<button type="button" class="chip-historico" onclick="preencherNumeros({escape(json.dumps(texto))})">{escape(texto)}</button>'
         for texto in lista
     )
     return f'<div class="secao-titulo">Jogos recentes</div><div class="historico-lista">{chips}</div>'
@@ -570,69 +605,28 @@ def modalidade_atual():
 
 
 def garantir_modalidade():
-    if not modalidade_atual():
+    if modalidade_atual() not in LOTERIAS:
         return False, redirect(url_for("selecionar_modalidade"))
     return True, None
 
 
-def sincronizar_modalidade(mod):
-    """
-    Garante que o banco está em dia com o Excel (se ele existir) e que o
-    cache de análises reflete o estado atual do banco.
-
-    IMPORTANTE: a ausência do arquivo Excel NÃO é tratada como erro —
-    é perfeitamente válido usar uma modalidade só com dados vindos da
-    API da Caixa, sem Excel nenhum. Apenas uma falha real durante a
-    leitura do Excel (arquivo corrompido, formato inesperado) é
-    considerada erro.
-
-    Retorna (ok, mensagem_de_erro_ou_None).
-    """
-    try:
-        if mtime_arquivo(mod) is not None:
-            reimportou = sincronizar_se_necessario(mod)
-        else:
-            reimportou = False
-    except Exception as e:
-        return False, f"Erro ao importar o Excel desta modalidade: {e}"
-
-    if reimportou or mod not in _CACHE:
-        if contar_sorteios(mod) > 0:
-            _CACHE[mod] = {"analises": computar_analises(mod)}
-        else:
-            _CACHE.pop(mod, None)
-
-    return True, None
-
-
 def preparar_modalidade():
-    """
-    Função central usada por toda rota que precisa exibir dados de uma
-    modalidade. Faz, nesta ordem:
-      1. Garante que uma modalidade está selecionada na sessão.
-      2. Sincroniza o banco com o Excel, se aplicável.
-      3. Decide entre 3 desfechos: erro técnico, "ainda sem dados"
-         (nem Excel nem API foram usados ainda) ou tudo certo.
-
-    Retorna (cfg, analises, resposta). Se `resposta` não for None, a
-    rota que chamou deve retorná-la imediatamente.
-    """
+    """Consulta apenas o SQLite; recalcula análises se os dados mudaram."""
     ok, resp = garantir_modalidade()
     if not ok:
         return None, None, resp
 
     mod = modalidade_atual()
     cfg = LOTERIAS[mod]
-
-    ok, erro = sincronizar_modalidade(mod)
-    if not ok:
-        return cfg, None, pagina_erro(erro, cfg)
-
-    if contar_sorteios(mod) == 0:
+    assinatura = assinatura_dados(mod)
+    if assinatura[1] == 0:
+        _CACHE.pop(mod, None)
         return cfg, None, pagina_sem_dados(cfg)
-
-    analises = _CACHE[mod]["analises"]
-    return cfg, analises, None
+    entrada = _CACHE.get(mod)
+    if entrada is None or entrada["assinatura"] != assinatura:
+        entrada = {"assinatura": assinatura, "analises": computar_analises(mod)}
+        _CACHE[mod] = entrada
+    return cfg, entrada["analises"], None
 
 
 def pagina_erro(erro, cfg):
@@ -643,29 +637,31 @@ def pagina_erro(erro, cfg):
 def pagina_sem_dados(cfg):
     """
     Tela amigável para quando a modalidade foi selecionada mas ainda não
-    tem nenhum sorteio salvo (nem via Excel, nem via API) — não é um
+    tem nenhum sorteio salvo — não é um
     erro, é um estado inicial esperado.
     """
     conteudo = render_template_string(
         """
         <h2>Ainda não há dados para {{ nome }}</h2>
         {{ aviso|safe }}
-        <p>Você pode resolver isso de duas formas:</p>
+        <p>Carregue os resultados diretamente da Caixa:</p>
         <div class="card-grid">
           <a class="card-clicavel" href="{{ url_for('atualizar_api') }}">
             <div class="icone">☁️</div>
             <div class="titulo-card">Buscar pela API da Caixa</div>
-            <div class="desc-card">Recomendado — não precisa de nenhum arquivo.</div>
+            <div class="desc-card">Sincroniza resultados e salva no banco local.</div>
           </a>
-          <div class="card-clicavel" style="cursor:default;">
-            <div class="icone">📄</div>
-            <div class="titulo-card">Usar um Excel</div>
-            <div class="desc-card">Coloque <code>{{ arquivo }}</code> na pasta do projeto e recarregue.</div>
-          </div>
+          {% if suporta_fechamento %}
+            <a class="card-clicavel" href="{{ url_for('fechamento') }}">
+              <div class="icone">🧩</div>
+              <div class="titulo-card">Fechamentos combinatórios</div>
+              <div class="desc-card">Geração e verificação sem depender do histórico.</div>
+            </a>
+          {% endif %}
         </div>
         """,
         nome=cfg["nome"],
-        arquivo=cfg["arquivo"],
+        suporta_fechamento=modalidade_atual() in MODALIDADES_FECHAMENTO,
         aviso=alerta("Nenhum sorteio foi carregado ainda para esta modalidade.", tipo="aviso"),
     )
     return render_pagina("Sem dados", conteudo, modalidade_atual(), cfg["nome"])
@@ -789,6 +785,8 @@ def menu():
         card("gerador", "🎲", "Gerador de Jogos", "Gere jogos aleatórios com filtros."),
         card("gerador_estatistico", "🧠", "Gerador Estatístico", "Sorteio ponderado por padrões históricos."),
     ]
+    if mod in MODALIDADES_FECHAMENTO:
+        ferramentas_itens.append(card("fechamento", "🧩", "Fechamentos", "Desdobramentos e cobertura combinatória exata."))
     if mod != "maismilionaria":
         ferramentas_itens.append(card("backtest", "📈", "Backtesting", "Compare seu jogo com a probabilidade teórica."))
     ferramentas_itens.append(card("buscar_concurso", "🔍", "Buscar Concurso", "Veja as dezenas de um concurso específico."))
@@ -941,6 +939,7 @@ def _conferir_milionaria(cfg):
           (números de {{ trevo_num_min }} a {{ trevo_num_max }}).
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <label>Dezenas principais:<br>
             <input type="text" name="numeros" size="50" value="{{ numeros_digitados }}" placeholder="ex.: 1 2 3 4 5 6">
           </label><br><br>
@@ -990,6 +989,9 @@ def _conferir_super_sete(cfg):
         try:
             for texto in valores_colunas:
                 digitos = list(map(int, texto.split()))
+                if len(digitos) != len(set(digitos)):
+                    erro_msg = "Não repita dígitos na mesma coluna."
+                    break
                 digitos_por_coluna.append(set(digitos))
         except ValueError:
             digitos_por_coluna = []
@@ -1003,6 +1005,12 @@ def _conferir_super_sete(cfg):
                 if any(d < 0 or d > 9 for d in digitos):
                     erro_msg = f"Coluna {i+1}: dígitos devem estar entre 0 e 9."
                     break
+
+        if not erro_msg:
+            total = sum(map(len, digitos_por_coluna))
+            minimo, maximo = (1, 2) if total <= 14 else (2, 3)
+            if any(not minimo <= len(d) <= maximo for d in digitos_por_coluna):
+                erro_msg = "Distribuição inválida: até 14 dígitos, marque 1 a 2 por coluna; de 15 a 21, marque 2 a 3."
 
         if erro_msg:
             resultado_html = alerta(erro_msg, tipo="erro")
@@ -1051,6 +1059,7 @@ def _conferir_super_sete(cfg):
           não é um conjunto único de números, cada coluna é independente.
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           {{ campos|safe }}
           <br><br>
           <button class="btn" type="submit">Conferir</button>
@@ -1155,6 +1164,7 @@ def conferir():
           (números de {{ min_numero }} a {{ max_numero }}).
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <input
             type="text"
             id="campo-numeros"
@@ -1515,30 +1525,30 @@ def correlacao():
             par_html,
             p["coocorrencias"],
             f"{p['pct_concursos']:.1f}%",
+            f"{p['esperado']:.2f}",
             f"{p['lift']:.2f}",
         ))
 
     # A coluna com as bolinhas contém HTML, então montamos a tabela manualmente
     # (a função `tabela()` escapa todo o conteúdo, o que quebraria o HTML das bolinhas).
     linhas_html = "".join(
-        f"<tr><td>{par}</td><td>{coo}</td><td>{pct}</td><td>{lift}</td></tr>"
-        for par, coo, pct, lift in linhas_tabela
-    ) or '<tr><td colspan="4" class="sub">Sem dados suficientes.</td></tr>'
+        f"<tr><td>{par}</td><td>{coo}</td><td>{pct}</td><td>{esperado}</td><td>{lift}</td></tr>"
+        for par, coo, pct, esperado, lift in linhas_tabela
+    ) or '<tr><td colspan="5" class="sub">Sem dados suficientes.</td></tr>'
     tabela_html = f"""
       <div class="tabela-wrap"><table class="tabela-dados">
-        <thead><tr><th>Par</th><th>Vezes juntos</th><th>% dos concursos</th><th>Força (lift)</th></tr></thead>
+        <thead><tr><th>Par</th><th>Vezes juntos</th><th>% dos sorteios</th><th>Esperado</th><th>Razão observado/esperado</th></tr></thead>
         <tbody>{linhas_html}</tbody>
       </table></div>
     """
 
     conteudo = f"""
       <h2>Correlação entre Números – {escape(cfg['nome'])}</h2>
-      <p class="sub">Baseado em {total} concursos.</p>
+      <p class="sub">Baseado em {total} sorteios.</p>
       {aviso_html}
       {tabela_html}
       <p class="sub" style="margin-top:12px;">
-        Lift = 1.0 significa que a dupla aparece junto exatamente como o acaso prevê.
-        Acima de 1.0, aparece mais do que o esperado; abaixo de 1.0, aparece menos.
+        A razão usa a referência uniforme sem reposição: K(K−1)/[N(N−1)]. O valor 1,0 significa igualdade com a frequência teórica; valores extremos podem ocorrer por acaso.
       </p>
     """
     return render_pagina("Correlação", conteudo, modalidade_atual(), cfg["nome"])
@@ -1666,7 +1676,7 @@ def atualizar_api():
     Busca concursos novos diretamente na API pública da Caixa para a
     modalidade atual e insere no banco. Diferente das outras rotas, esta
     NÃO exige que já existam dados — é justamente a forma de popular uma
-    modalidade do zero, sem precisar de nenhum Excel.
+    modalidade do zero.
     """
     ok, resp = garantir_modalidade()
     if not ok:
@@ -1690,25 +1700,28 @@ def atualizar_api():
                 msg = (
                     f"Concurso mais recente na API: {resumo['concurso_mais_recente_api']} · "
                     f"Já tínhamos: {resumo['concurso_mais_recente_banco_antes']} · "
-                    f"Novos inseridos agora: {resumo['novos_inseridos']}"
+                    f"Novos inseridos agora: {resumo['novos_inseridos']} · "
+                    f"Atualizados: {resumo['atualizados']} · Lacunas: {resumo['pendentes']} · A confirmar: {resumo['a_confirmar']}"
                 )
                 partes = [alerta(msg, tipo=tipo)]
                 if resumo["erros"]:
                     partes.append(alerta(f"{len(resumo['erros'])} concurso(s) não puderam ser buscados.", tipo="aviso"))
                 resultado_html = "".join(partes)
 
-                if resumo["novos_inseridos"] > 0:
+                if resumo["novos_inseridos"] > 0 or resumo["atualizados"] > 0:
                     _CACHE.pop(mod, None)
 
     ultimo_banco = ultimo_concurso_no_banco(mod)
+    status = status_sincronizacao(mod)
 
     conteudo = render_template_string(
         """
         <h2>Atualizar via API da Caixa</h2>
-        <p class="sub">Busca concursos novos direto na API pública da Caixa e adiciona ao banco local.</p>
+        <p class="sub">Busca um lote de concursos novos, faltantes e históricos ainda não confirmados. Para recuperar todo o histórico, utilize o comando de sincronização no terminal.</p>
         {{ stats|safe }}
         <form method="post" onsubmit="prepararEnvio(this)">
-          <button class="btn" type="submit" id="btn-atualizar">Buscar concursos novos agora</button>
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <button class="btn" type="submit" id="btn-atualizar">Sincronizar um lote</button>
         </form>
         {{ resultado_html|safe }}
         <script>
@@ -1720,7 +1733,11 @@ def atualizar_api():
         </script>
         """,
         resultado_html=resultado_html,
-        stats=stat_grid([(ultimo_banco, "Último concurso salvo no banco")]),
+        stats=stat_grid([(ultimo_banco, "Último concurso salvo"),
+                         (status["ultimo_api"] if status["ultimo_api"] is not None else "—", "Último conhecido na API"),
+                         (status["pendentes"] if status["pendentes"] is not None else "—", "Lacunas conhecidas"),
+                         (status["a_confirmar"], "Históricos a confirmar"),
+                         (status["confirmados"], "Concursos confirmados pela API")]),
     )
     return render_pagina("Atualizar via API", conteudo, mod, cfg["nome"])
 
@@ -1746,25 +1763,27 @@ def atualizar_api_todas():
             if not resumo["sucesso"]:
                 linhas_tabela.append((cfg_mod["nome"], "Falhou", resumo["erro_geral"]))
             else:
-                detalhe = f"concurso mais recente: {resumo['concurso_mais_recente_api']}"
+                detalhe = (f"concurso mais recente: {resumo['concurso_mais_recente_api']} · "
+                           f"atualizados: {resumo['atualizados']} · lacunas: {resumo['pendentes']} · a confirmar: {resumo['a_confirmar']}")
                 if resumo["erros"]:
                     detalhe += f" · {len(resumo['erros'])} falha(s) individual(is)"
                 linhas_tabela.append((cfg_mod["nome"], resumo["novos_inseridos"], detalhe))
-                if resumo["novos_inseridos"] > 0:
+                if resumo["novos_inseridos"] > 0 or resumo["atualizados"] > 0:
                     _CACHE.pop(mod, None)
 
         resultado_html = tabela(["Modalidade", "Novos concursos", "Detalhes"], linhas_tabela)
 
     mod_atual = modalidade_atual()
-    nome_atual = LOTERIAS[mod_atual]["nome"] if mod_atual else ""
+    nome_atual = LOTERIAS[mod_atual]["nome"] if mod_atual in LOTERIAS else ""
 
     conteudo = render_template_string(
         """
         <h2>Atualizar TODAS as modalidades via API da Caixa</h2>
         <p class="sub">
-          Busca concursos novos para todas as 6 modalidades em uma única operação.
+          Busca concursos novos e lacunas nas nove modalidades, em lotes limitados.
         </p>
         <form method="post" onsubmit="prepararEnvio()">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="btn" type="submit" id="btn-atualizar-todas">Atualizar todas agora</button>
         </form>
         {{ resultado_html|safe }}
@@ -1779,6 +1798,60 @@ def atualizar_api_todas():
         resultado_html=resultado_html,
     )
     return render_pagina("Atualizar Todas", conteudo, mod_atual, nome_atual)
+
+
+@app.route("/fechamento", methods=["GET", "POST"])
+def fechamento():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_FECHAMENTO:
+        return pagina_nao_disponivel(cfg, "A primeira versão do motor contempla Lotofácil, Mega-Sena, Quina e Dupla-Sena. As demais modalidades exigem regras próprias.")
+
+    valores = {"universo": "", "dezenas": str(cfg["aposta_min"]),
+               "condicao": str(cfg["qtd_dezenas_sorteio"]),
+               "acertos": str(min(cfg["faixas_premio"])),
+               "multiplicidade": "1", "limite": str(MAX_JOGOS), "matriz": ""}
+    p = resultado = erro = prob_condicao = None
+    if request.method == "POST":
+        valores.update({chave: request.form.get(chave, padrao).strip()
+                        for chave, padrao in valores.items()})
+        try:
+            if len(valores["universo"]) > 450 or len(valores["matriz"]) > 62000:
+                raise ValueError("Entrada excede o tamanho permitido.")
+            universo = [int(n) for n in valores["universo"].split()]
+            p = parametros_modalidade(mod, universo, int(valores["dezenas"]),
+                                      int(valores["condicao"]), int(valores["acertos"]),
+                                      int(valores["multiplicidade"]))
+            N = cfg["max_numero"] - cfg.get("min_numero", 1) + 1
+            K = cfg["qtd_dezenas_sorteio"]
+            prob_condicao = f"{100 * sum(probabilidade_hipergeometrica(N, K, len(p.universo), k) for k in range(p.condicao, min(K, len(p.universo)) + 1)):.6g}%"
+            acao = request.form.get("acao")
+            if acao == "completo":
+                resultado = desdobrar_completo(p, int(valores["limite"]))
+            elif acao == "reduzido":
+                resultado = fechar_reduzido(p, int(valores["limite"]))
+            elif acao == "verificar":
+                if not valores["matriz"]:
+                    raise ValueError("Informe pelo menos um bilhete para verificar.")
+                jogos = [[int(n) for n in linha.split()] for linha in valores["matriz"].splitlines() if linha.strip()]
+                resultado = verificar_matriz(p, jogos)
+            elif acao != "dimensionar":
+                raise ValueError("Operação de fechamento desconhecida.")
+            if resultado is not None:
+                valores["matriz"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
+        except ValueError as exc:
+            erro = str(exc)
+    conteudo = render_template("fechamento.html", nome=cfg["nome"], valores=valores,
+                               minimo=cfg.get("min_numero", 1), maximo=cfg["max_numero"],
+                               aposta_min=cfg["aposta_min"], aposta_max=cfg["aposta_max"],
+                               sorteadas=cfg["qtd_dezenas_sorteio"], duplasena=mod == "duplasena",
+                               p=p, prob_condicao=prob_condicao, resultado=resultado, erro=erro,
+                               max_jogos=MAX_JOGOS, max_cenarios=MAX_CENARIOS,
+                               max_intersecoes=MAX_INTERSECOES)
+    return render_pagina("Fechamentos", conteudo, mod, cfg["nome"])
 
 
 @app.route("/gerador", methods=["GET", "POST"])
@@ -1804,7 +1877,7 @@ def gerador():
         "soma_max": "",
         "pares_min": "",
         "pares_max": "",
-        "evitar_repetidos": "on",
+        "evitar_repetidos": "",
     }
 
     if request.method == "POST":
@@ -1861,6 +1934,7 @@ def gerador():
         <h2>Gerador de Jogos</h2>
         {{ aviso_filtro|safe }}
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <fieldset>
             <label>Quantidade de jogos a gerar (1-20):
               <input type="text" name="quantidade_jogos" value="{{ v.quantidade_jogos }}" size="4">
@@ -1924,7 +1998,7 @@ def gerador_estatistico():
         "estrategia": "equilibrado",
         "soma_min": "",
         "soma_max": "",
-        "evitar_repetidos": "on",
+        "evitar_repetidos": "",
     }
 
     if request.method == "POST":
@@ -1981,6 +2055,7 @@ def gerador_estatistico():
         <h2>Gerador Estatístico</h2>
         {{ aviso_forte|safe }}
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <fieldset>
             <legend>Estratégia de sorteio</legend>
             <label style="display:block; margin-bottom:8px;">
@@ -2094,7 +2169,7 @@ def backtest():
             resultado_html = (
                 f'<h3 style="margin-top:0;">Seu jogo</h3>{bolinhas_com_copiar(sorted(numeros))}'
                 + alerta(
-                    f"Simulando contra {back['total_concursos']} concursos. Cada sorteio é independente — "
+                    f"Avaliando {back['total_sorteios']} sorteios em {back['total_concursos']} concursos. Cada sorteio é independente — "
                     "isto NÃO prevê o futuro. Serve para checar se seu jogo se saiu dentro, acima ou "
                     "abaixo do esperado pelo puro acaso.",
                     tipo="info",
@@ -2110,6 +2185,7 @@ def backtest():
           teórica esperada pelo acaso. Não é uma ferramenta de previsão.
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <input type="text" id="campo-numeros" name="numeros" size="60" value="{{ numeros_digitados }}" placeholder="ex.: 1 2 3 4 5 ...">
           <button class="btn" type="submit">Simular</button>
         </form>
@@ -2148,8 +2224,8 @@ def repeticao_consecutiva():
 
     conteudo = f"""
       <h2>Repetição entre Concursos Consecutivos – {escape(cfg['nome'])}</h2>
-      <p class="sub">Quantos números de cada concurso também saíram no concurso imediatamente anterior.</p>
-      {stat_grid([(info['pares_analisados'], 'Pares de concursos analisados'), (f"{info['media']:.2f}", 'Média de repetições')])}
+      <p class="sub">Quantos números se repetiram entre concursos adjacentes. Na Dupla-Sena, o primeiro e o segundo sorteios são comparados separadamente com suas contrapartes no concurso anterior.</p>
+      {stat_grid([(info['pares_analisados'], 'Pares de sorteios analisados'), (f"{info['media']:.2f}", 'Média observada'), (f"{info['media_teorica']:.2f}", 'Média teórica'), (info['transicoes_ignoradas'], 'Transições com lacuna ignoradas')])}
       {grafico}
       {tabela_html}
     """
@@ -2172,7 +2248,7 @@ def qui_quadrado():
 
     p_valor = info["p_valor"]
     if p_valor is None:
-        interpretacao = "Não foi possível calcular o p-valor."
+        interpretacao = "A amostra ainda é pequena para apresentar o p-valor assintótico."
         tipo_alerta = "aviso"
     elif p_valor < 0.05:
         interpretacao = (
@@ -2184,9 +2260,7 @@ def qui_quadrado():
         tipo_alerta = "aviso"
     else:
         interpretacao = (
-            f"p-valor = {p_valor:.4f} (maior que 0,05). Os dados são estatisticamente compatíveis com um "
-            "sorteio uniforme — não há evidência de viés na distribuição dos números. Isto é o esperado "
-            "para uma loteria justa."
+            f"p-valor = {p_valor:.4f} (maior ou igual a 0,05). O teste não rejeita a hipótese de uniformidade marginal. Isso não prova aleatoriedade ou ausência de viés."
         )
         tipo_alerta = "sucesso"
 
@@ -2200,9 +2274,11 @@ def qui_quadrado():
 
     conteudo = f"""
       <h2>Teste Qui-Quadrado de Aderência – {escape(cfg['nome'])}</h2>
+      {alerta("Estatística corrigida pela covariância de sorteios sem reposição. O p-valor é assintótico e pressupõe sorteios uniformes e independentes. Trata-se de análise exploratória; lacunas ou seleção de resultados podem distorcer a interpretação.", tipo="aviso")}
       <p class="sub">Testa se a frequência observada de cada número é compatível com um sorteio uniforme.</p>
       {stat_grid([
-          (f"{info['qui_quadrado']:.2f}", "Estatística qui-quadrado"),
+          (f"{info['qui_quadrado']:.2f}", "Qui-quadrado corrigido"),
+          (f"{info['fator_correcao']:.4f}", "Fator de correção"),
           (info["graus_liberdade"], "Graus de liberdade"),
           (f"{p_valor:.4f}" if p_valor is not None else "—", "p-valor"),
           (f"{info['esperado_por_numero']:.1f}", "Esperado por número"),
@@ -2340,4 +2416,4 @@ def buscar_concurso():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host="127.0.0.1", debug=False)
