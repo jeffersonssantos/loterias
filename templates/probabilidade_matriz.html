@@ -1,0 +1,37 @@
+<h2>Probabilidade de matrizes – {{ cfg.nome }}</h2>
+<p>Probabilidade de pelo menos um bilhete atingir a meta em um sorteio uniforme, sem reposição. Os bilhetes podem compartilhar dezenas; não são tratados como independentes.</p>
+{% include "_estilo_backtest.html" %}
+{% include "_carregar_matriz.html" %}
+<form class="bt-form" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <label for="matriz">Bilhetes (uma linha por bilhete, dezenas separadas por espaços; até 100)</label>
+  <textarea id="matriz" name="matriz" rows="6" maxlength="18000" required>{{ valores.matriz }}</textarea>
+  <div class="bt-fields">
+    <div><label for="meta">Meta mínima de acertos</label><input id="meta" name="meta" type="number" min="1" max="{{ cfg.qtd_dezenas_sorteio }}" value="{{ valores.meta }}" required></div>
+    <div><label for="modo">Método</label><select name="modo" id="modo">
+      {% for v,n in [('auto','Automático (exato se viável)'),('exato','Somente exato'),('simulado','Monte Carlo')] %}<option value="{{ v }}" {% if valores.modo==v %}selected{% endif %}>{{ n }}</option>{% endfor %}
+    </select></div>
+    <div><label for="sorteios">Sorteios (se simulado)</label><input id="sorteios" name="sorteios" type="number" min="1000" max="100000" value="{{ valores.sorteios }}"></div>
+    <div><label for="semente">Semente</label><input id="semente" name="semente" type="number" min="0" max="4294967295" value="{{ valores.semente }}"></div>
+  </div>
+  <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar">Calcular</button><button class="btn btn-secundario" name="acao" value="exportar">Exportar auditoria JSON</button></div>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+{% set r=resultado %}
+<div class="resultado-secao">
+  <h3>Probabilidade {{ 'exata' if r.metodo=='exato' else 'estimada' }}</h3>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-valor">{{ '%.10g'|format(r.probabilidade*100) }}%</div><div class="stat-rotulo">Pelo menos um bilhete atinge a meta</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.numerador }} / {{ r.denominador }}</div><div class="stat-rotulo">{{ 'Sorteios possíveis favoráveis' if r.metodo=='exato' else 'Sucessos observados na simulação' }}</div></div>
+  </div>
+  {% if r.motivo %}<p>{{ r.motivo }}</p>{% endif %}
+  {% if r.ic95 %}<p>Intervalo de Wilson (95%): {{ '%.8g'|format(r.ic95[0]*100) }}% a {{ '%.8g'|format(r.ic95[1]*100) }}%. Zero sucessos simulados não prova impossibilidade.</p>{% endif %}
+  {% if modalidade=='duplasena' %}<p>Probabilidade por concurso, supondo dois sorteios independentes: {{ '%.10g'|format(r.probabilidade_concurso_independente*100) }}%.</p>{% endif %}
+  <div class="tabela-wrap bt-scroll"><table class="tabela-dados"><thead><tr><th>Maior acerto entre os bilhetes</th><th>Probabilidade por sorteio (%)</th></tr></thead><tbody>
+  {% for i,q in r.distribuicao.items() %}<tr><td>{{ i }}</td><td>{{ '%.10g'|format(q*100) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="bt-hash">Assinatura: {{ r.assinatura }}</p>
+</div>
+{% endif %}
+<p class="sub">Apenas dezenas principais: não inclui trevos, time, mês, premiação ou garantia de retorno. Para comparar duas matrizes com sorteios idênticos, use <a href="{{ url_for('monte_carlo') }}">Monte Carlo</a>.</p>

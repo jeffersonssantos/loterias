@@ -1,0 +1,29 @@
+<h2>Laboratório de estratégias – {{ cfg.nome }}</h2>
+<p>Escolha uma estratégia no primeiro período (validação) pela média de acertos por bilhete. Congele a escolha e avalie-a no segundo período (teste). Cada concurso usa apenas a janela de treino anterior.</p>
+{% include "_estilo_backtest.html" %}
+<form class="bt-form" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <p class="sub">Último concurso local: {{ ultimo or 'nenhum' }}. Até 250 concursos nos dois períodos somados.</p>
+  {% include "_campos_backtest.html" %}
+  <div class="bt-fields"><div><label for="corte">Último concurso da validação</label><input id="corte" name="corte" type="number" min="1" max="{{ ultimo or 1 }}" value="{{ valores.corte }}" required></div></div>
+  <p class="sub">O concurso seguinte ao corte inicia o teste. Defina semente, perfil, janela e critério antes da análise; repetir experimentos e escolher o melhor teste invalida uma interpretação confirmatória.</p>
+  <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar" {% if not ultimo %}disabled{% endif %}>Executar laboratório</button><button class="btn btn-secundario" name="acao" value="exportar" {% if not ultimo %}disabled{% endif %}>Exportar auditoria JSON</button></div>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+{% set r=resultado %}
+<div class="resultado-secao">
+  <h3>Seleção: {{ r.validacao.metodos[r.escolhido].nome }}</h3>
+  <p>Validação: {{ r.validacao.concursos_avaliados }} concursos avaliados. Teste: {{ r.teste.concursos_avaliados }}. O mesmo número de bilhetes e os mesmos concursos são usados por todos os métodos em cada período.</p>
+  <div class="tabela-wrap"><table class="tabela-dados"><thead><tr><th>Estratégia</th><th>Média na validação</th><th>Média no teste</th><th>Diferença no teste vs. aleatório</th></tr></thead><tbody>
+  {% for k,m in r.validacao.metodos.items() %}<tr><td>{{ m.nome }}{% if k==r.escolhido %} (selecionada){% endif %}</td><td>{{ '%.4f'|format(m.media) }}</td><td>{{ '%.4f'|format(r.teste.metodos[k].media) }}</td><td>{{ '%+.4f'|format(r.teste.metodos[k].delta_aleatorio) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if r.ic95_exploratorio is not none %}<p>Intervalo bootstrap exploratório (95%) da diferença para a estratégia selecionada: {{ '%+.4f'|format(r.ic95_exploratorio[0]) }} a {{ '%+.4f'|format(r.ic95_exploratorio[1]) }} acertos por bilhete. Blocos de até cinco concursos adjacentes; não é um teste confirmatório.</p>{% else %}<p>Intervalo bootstrap indisponível: requer pelo menos 30 concursos avaliados no teste e seis blocos.</p>{% endif %}
+  <h3>Exclusões</h3>
+  <div class="tabela-wrap"><table class="tabela-dados"><thead><tr><th>Motivo</th><th>Validação</th><th>Teste</th></tr></thead><tbody>
+    {% for k,v in r.validacao.descartes.items() %}<tr><td>{{ k|replace('_',' ') }}</td><td>{{ v }}</td><td>{{ r.teste.descartes[k] }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="bt-hash">Assinatura: {{ r.assinatura }}</p>
+</div>
+{% endif %}
+<p class="sub">O experimento é retrospectivo, não garante capacidade de previsão ou retorno financeiro. Apenas dezenas principais. Para testar sob histórias uniformes simuladas, use <a href="{{ url_for('monte_carlo_temporal') }}">Monte Carlo temporal</a>.</p>
