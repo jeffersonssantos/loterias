@@ -1,0 +1,130 @@
+<h2>Backtest temporal – {{ cfg.nome }}</h2>
+<p class="sub">Compare estratégias de geração em concursos históricos que não participaram da janela de treino.</p>
+<div class="alerta alerta-info">
+  Cada concurso é testado com jogos construídos exclusivamente a partir dos concursos anteriores. A referência aleatória joga a mesma quantidade de bilhetes, nos mesmos concursos. A análise é retrospectiva, não prevê resultados futuros.
+  {% if dupla %}Os jogos são congelados antes do concurso e avaliados nos dois sorteios; o primeiro não é usado para prever o segundo.{% endif %}
+  {% if modalidade in ('maismilionaria','timemania','diadesorte') %}Apenas dezenas principais são avaliadas; trevos, time e mês não entram no cálculo de acertos ou premiação.{% endif %}
+</div>
+<style>
+  .bt-form{display:grid;gap:14px}
+  .bt-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px}
+  .bt-fields label{display:block;font-weight:600;margin-bottom:4px}
+  .bt-fields input,.bt-fields select{width:100%;max-width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--card-bg);color:var(--text);font:inherit}
+  .bt-scroll{overflow-x:auto}
+  .bt-hash{overflow-wrap:anywhere;font-family:monospace;font-size:.82rem}
+  .bt-audit{margin-top:8px;padding:8px 12px;border:1px solid var(--border);border-radius:8px}
+  .bt-audit summary{cursor:pointer;font-weight:600}
+  .bt-form button{width:auto}
+</style>
+{% if ultimo == 0 %}
+<div class="alerta alerta-aviso">Nenhum resultado disponível no banco local. Sincronize esta modalidade pela API para realizar a avaliação.</div>
+{% endif %}
+<form class="bt-form" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <p class="sub">Último concurso local: {{ ultimo if ultimo else 'nenhum' }}. Limite de {{ max_concursos }} concursos de teste por execução.</p>
+  <div class="bt-fields">
+    <div><label for="inicio">Concurso inicial (teste)</label><input id="inicio" name="inicio" type="number" min="1" max="{{ ultimo or 1 }}" value="{{ valores.inicio }}" required></div>
+    <div><label for="fim">Concurso final (teste)</label><input id="fim" name="fim" type="number" min="1" max="{{ ultimo or 1 }}" value="{{ valores.fim }}" required></div>
+    <div><label for="janela">Concursos anteriores para treino</label><input id="janela" name="janela" type="number" min="1" max="{{ max_janela }}" value="{{ valores.janela }}" required></div>
+    <div><label for="dezenas">Dezenas por bilhete</label><input id="dezenas" name="dezenas" type="number" min="{{ cfg.aposta_min }}" max="{{ cfg.aposta_max }}" value="{{ valores.dezenas }}" required></div>
+    <div><label for="jogos">Bilhetes por método/concurso</label><input id="jogos" name="jogos" type="number" min="1" max="{{ max_jogos }}" value="{{ valores.jogos }}" required></div>
+    <div><label for="meta">Meta (pelo menos N acertos)</label><input id="meta" name="meta" type="number" min="1" max="{{ cfg.qtd_dezenas_sorteio }}" value="{{ valores.meta }}" required></div>
+    <div><label for="semente">Semente reproduzível</label><input id="semente" name="semente" type="number" min="0" max="4294967295" value="{{ valores.semente }}" required></div>
+    <div><label for="origem">Origem dos resultados</label><select id="origem" name="origem">
+      <option value="api" {% if valores.origem == 'api' %}selected{% endif %}>Somente confirmados pela API</option>
+      <option value="todos" {% if valores.origem == 'todos' %}selected{% endif %}>Incluir histórico ainda não confirmado</option>
+    </select></div>
+    <div><label for="perfil_id">Perfil de filtros (opcional)</label><select id="perfil_id" name="perfil_id">
+      <option value="">Sem perfil</option>
+      {% for p in perfis %}<option value="{{ p.id }}" {% if valores.perfil_id == p.id|string %}selected{% endif %}>{{ p.nome }}</option>{% endfor %}
+    </select></div>
+    {% if dupla %}<div><label for="sorteio_referencia">Referência de repetidas</label><select id="sorteio_referencia" name="sorteio_referencia">
+      <option value="1" {% if valores.sorteio_referencia=='1' %}selected{% endif %}>1º sorteio anterior</option>
+      <option value="2" {% if valores.sorteio_referencia=='2' %}selected{% endif %}>2º sorteio anterior</option>
+    </select></div>{% endif %}
+  </div>
+  <p class="sub">Com perfil, o sistema compara aleatório sem filtro, aleatório com perfil e as três estratégias ponderadas com o mesmo perfil. Regras de repetidas sempre usam as dezenas do concurso anterior (não as dezenas salvas), para evitar vazamento de informação futura. As demais regras permanecem fixas. <a href="{{ url_for('editor_filtros') }}">Editar perfis</a>.</p>
+  <div class="botoes-preenchimento">
+    <button class="btn" type="submit" name="acao" value="executar" {% if not ultimo %}disabled{% endif %}>Executar backtest</button>
+    <button class="btn btn-secundario" type="submit" name="acao" value="exportar" {% if not ultimo %}disabled{% endif %}>Exportar auditoria JSON</button>
+  </div>
+  <p class="sub">A exportação executa novamente o mesmo experimento e inclui todos os bilhetes, acertos, parâmetros e assinaturas. A assinatura poderá mudar se o histórico ou o perfil forem alterados.</p>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+  {% set r=resultado %}
+  <div class="resultado-secao">
+    <h3>Resultado da avaliação{% if nome_perfil %} · {{ nome_perfil }}{% endif %}</h3>
+    <div class="stat-grid">
+      <div class="stat-card"><div class="stat-valor">{{ r.concursos_avaliados }}</div><div class="stat-rotulo">Concursos avaliados</div></div>
+      <div class="stat-card"><div class="stat-valor">{{ r.sorteios_avaliados }}</div><div class="stat-rotulo">Sorteios avaliados</div></div>
+      <div class="stat-card"><div class="stat-valor">{{ r.comparacoes_por_metodo }}</div><div class="stat-rotulo">Comparações bilhete × sorteio por método</div></div>
+      <div class="stat-card"><div class="stat-valor">{{ '%.3f'|format(r.media_teorica) }}</div><div class="stat-rotulo">Acertos médios teóricos por bilhete</div></div>
+    </div>
+    <h3>Qualidade e exclusões do período</h3>
+    <p class="sub">O recorte do banco engloba o treino inicial e todo o período de teste. A janela exige concursos consecutivos completos. O sistema não tenta preencher dados ausentes com informação futura.</p>
+    <div class="tabela-wrap bt-scroll">
+      <table class="tabela-dados">
+        <thead><tr><th>Dados do recorte</th><th>Quantidade</th><th>Motivo de exclusão de concurso-alvo</th><th>Quantidade</th></tr></thead>
+        <tbody>
+          <tr><td>Completos</td><td>{{ r.qualidade.completos }}</td><td>Alvo indisponível na origem escolhida</td><td>{{ r.descartes.alvo_indisponivel }}</td></tr>
+          <tr><td>Ausentes</td><td>{{ r.qualidade.ausentes }}</td><td>Janela de treino incompleta</td><td>{{ r.descartes.treino_insuficiente }}</td></tr>
+          <tr><td>Incompletos</td><td>{{ r.qualidade.incompletos }}</td><td>Quantidade de bilhetes não atingida</td><td>{{ r.descartes.geracao_incompleta }}</td></tr>
+          <tr><td>Completos não confirmados (subconjunto)</td><td>{{ r.qualidade.nao_confirmados }}</td><td>Limite computacional</td><td>{{ r.descartes.limite_execucao }}</td></tr>
+          <tr><td>Elegíveis pela origem escolhida</td><td>{{ r.qualidade.elegiveis }}</td><td></td><td></td></tr>
+        </tbody>
+      </table>
+    </div>
+    {% if r.concursos_legados_utilizados %}<div class="alerta alerta-aviso">{{ r.concursos_legados_utilizados }} concursos históricos não confirmados pela API foram usados no treino ou teste.</div>{% endif %}
+    {% if r.descartes.geracao_incompleta or r.descartes.limite_execucao %}
+    <div class="alerta alerta-aviso">Concursos em que qualquer método não alcançou a quantidade solicitada foram excluídos de todos os métodos. Limite de {{ max_tentativas }} tentativas por método/concurso. Se necessário, reduza a quantidade de bilhetes, o recorte ou a restrição do perfil. A seleção resultante é condicional à viabilidade de geração.</div>
+    {% if r.falhas_metodos %}<ul>{% for m,n in r.falhas_metodos.items() %}<li>{{ r.metodos[m].nome }}: {{ n }} concursos com geração incompleta.</li>{% endfor %}</ul>{% endif %}
+    {% endif %}
+    {% if not r.concursos_avaliados %}
+    <div class="alerta alerta-aviso">Nenhum concurso elegível para avaliação. Não é possível comparar desempenhos. Revise as lacunas, a janela de treino, a origem e o perfil.</div>
+    {% else %}
+      <h3>Comparação dos métodos</h3>
+      <p class="sub">Meta: pelo menos {{ r.parametros.meta }} acertos. Probabilidade teórica por bilhete: {{ '%.6f'|format(100*r.meta_teorica) }}%. A probabilidade de pelo menos um bilhete atingir a meta não é calculada pela fórmula de independência, pois os bilhetes podem compartilhar dezenas.</p>
+      <div class="tabela-wrap bt-scroll">
+        <table class="tabela-dados">
+          <thead><tr><th>Método</th><th>Média de acertos por bilhete</th><th>Dif. vs aleatório</th><th>Dif. vs teórico</th><th>Bilhetes × sorteios com meta</th><th>Sorteios com ≥ 1 bilhete na meta</th><th>Média do máximo por sorteio</th></tr></thead>
+          <tbody>{% for m,x in r.metodos.items() %}
+            <tr><td>{{ x.nome }}</td><td>{{ '%.4f'|format(x.media) }}</td><td>{{ '%+.4f'|format(x.delta_aleatorio) }}</td><td>{{ '%+.4f'|format(x.delta_teorico) }}</td><td>{{ x.jogos_meta }}/{{ r.comparacoes_por_metodo }}</td><td>{{ x.sorteios_meta }}/{{ r.sorteios_avaliados }}</td><td>{{ '%.4f'|format(x.media_maximo) }}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+      <h3>Distribuição de acertos por bilhete × sorteio</h3>
+      <div class="tabela-wrap bt-scroll">
+        <table class="tabela-dados">
+          <thead><tr><th>Acertos</th><th>Esperado teórico (%)</th><th>Contagem esperada por método</th>{% for x in r.metodos.values() %}<th>{{ x.nome }}</th>{% endfor %}</tr></thead>
+          <tbody>{% for a,prob in r.teorica.items() %}
+            <tr><td>{{ a }}</td><td>{{ '%.6f'|format(prob*100) }}%</td><td>{{ '%.3f'|format(prob*r.comparacoes_por_metodo) }}</td>{% for x in r.metodos.values() %}<td>{{ x.dist[a] }}</td>{% endfor %}</tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+      <h3>Auditoria temporal</h3>
+      <p class="sub">Até os últimos 10 concursos avaliados. O JSON contém a série completa, os mesmos bilhetes para ambos os sorteios quando aplicável e os acertos correspondentes.</p>
+      {% for a in r.avaliacoes[-10:] %}
+      <details class="bt-audit">
+        <summary>Concurso {{ a.concurso }} · {{ a.data }} · treino {{ a.treino_inicio }}–{{ a.treino_fim }}</summary>
+        {% for sorteio in a.resultados %}<p><strong>Resultado {{ loop.index }}:</strong> {{ sorteio|join(' ') }}</p>{% endfor %}
+        <div class="tabela-wrap bt-scroll">
+          <table class="tabela-dados"><thead><tr><th>Método</th><th>Bilhete</th><th>Acertos por sorteio</th></tr></thead>
+            <tbody>{% for m,x in a.metodos.items() %}{% for j in x.jogos %}
+              {% set idx=loop.index0 %}
+              <tr><td>{{ r.metodos[m].nome }}</td><td>{{ j|join(' ') }}</td><td>{% for pontos in x.acertos %}{{ pontos[idx] }}{% if not loop.last %} / {% endif %}{% endfor %}</td></tr>
+            {% endfor %}{% endfor %}</tbody>
+          </table>
+        </div>
+      </details>
+      {% endfor %}
+      <div class="alerta alerta-info">Diferenças são descritivas, não significância estatística. A escolha de parâmetros e filtros depois de conhecer o período testado pode introduzir viés de seleção. Janelas sobrepostas e bilhetes correlacionados impedem interpretar cada comparação como uma observação independente. Não há garantia de vantagem, prêmio ou retorno.</div>
+    {% endif %}
+    <details class="bt-audit"><summary>Reprodutibilidade</summary>
+      <p>Versão: {{ r.versao }} · Semente: {{ r.parametros.semente }} · Tentativas: {{ r.tentativas }}</p>
+      <p>Hash dos dados do recorte:</p><p class="bt-hash">{{ r.assinatura_dados }}</p>
+      <p>Hash do experimento (inclui parâmetros e perfil):</p><p class="bt-hash">{{ r.assinatura_experimento }}</p>
+      <p class="sub">Repita o experimento com a mesma configuração, perfil, versão e banco para obter os mesmos jogos no mesmo ambiente.</p>
+    </details>
+  </div>
+{% endif %}
