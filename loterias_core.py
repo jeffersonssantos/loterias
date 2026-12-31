@@ -21,6 +21,11 @@ import math
 import os
 import random
 import sqlite3
+import logging
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
 from collections import Counter
 from itertools import combinations
 
@@ -28,60 +33,181 @@ import pandas as pd
 
 from config_loterias import LOTERIAS
 
-DB_PATH = "loterias.db"
+from validacao_sorteios import SorteioInvalido, concurso_valido, validar_sorteio
+
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = os.environ.get("LOTERIAS_DB_PATH", str(BASE_DIR / "loterias.db"))
+logger = logging.getLogger(__name__)
 
 
 # =====================================================================
 # BANCO DE DADOS (SQLite)
 # =====================================================================
 
+@contextmanager
 def conectar():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _criar_tabelas(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sorteios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            modalidade TEXT NOT NULL,
+            concurso TEXT NOT NULL,
+            numero_sorteio INTEGER NOT NULL CHECK(numero_sorteio IN (1, 2)),
+            data TEXT NOT NULL,
+            bolas TEXT NOT NULL,
+            rotulo TEXT,
+            extras TEXT,
+            origem TEXT NOT NULL,
+            atualizado_em TEXT NOT NULL,
+            UNIQUE(modalidade, concurso, numero_sorteio)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sorteios_modalidade ON sorteios(modalidade)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS metadados (
+            modalidade TEXT PRIMARY KEY, atualizado_em TEXT, origem_mtime REAL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sorteios_quarentena (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            modalidade TEXT NOT NULL, concurso TEXT, origem TEXT NOT NULL,
+            motivo TEXT NOT NULL, registro TEXT NOT NULL,
+            registrado_em TEXT NOT NULL,
+            UNIQUE(modalidade, origem, motivo, registro)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS falhas_sincronizacao (
+            modalidade TEXT NOT NULL, concurso INTEGER NOT NULL,
+            tentativas INTEGER NOT NULL DEFAULT 1, erro TEXT NOT NULL,
+            PRIMARY KEY(modalidade, concurso)
+        )
+    """)
+
+
+def _agora():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _quarentena(conn, modalidade, concurso, origem, motivo, registro):
+    conn.execute("""
+        INSERT OR IGNORE INTO sorteios_quarentena
+        (modalidade, concurso, origem, motivo, registro, registrado_em)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (str(modalidade), str(concurso), origem, str(motivo),
+          json.dumps(registro, ensure_ascii=False, default=str, sort_keys=True), _agora()))
+
+
+def _backup_banco():
+    caminho = Path(DB_PATH).resolve()
+    pasta = caminho.parent / "backups"
+    pasta.mkdir(exist_ok=True)
+    destino = pasta / f"{caminho.stem}-antes-integridade-{uuid4().hex}.db"
+    origem = sqlite3.connect(DB_PATH)
+    copia = sqlite3.connect(destino)
+    try:
+        origem.backup(copia)
+        if copia.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("O backup do banco não passou na verificação de integridade.")
+    finally:
+        copia.close()
+        origem.close()
+    logger.info("Backup de segurança: %s", destino)
+    return destino
 
 
 def inicializar_banco():
-    """Cria as tabelas do banco, se ainda não existirem. Seguro chamar várias vezes."""
+    """Migra o banco antigo, preservando um backup e os registros suspeitos."""
     with conectar() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS sorteios (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                modalidade TEXT NOT NULL,
-                concurso TEXT NOT NULL,
-                data TEXT NOT NULL,
-                bolas TEXT NOT NULL,
-                UNIQUE(modalidade, concurso, data, bolas)
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_sorteios_modalidade
-            ON sorteios(modalidade)
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS metadados (
-                modalidade TEXT PRIMARY KEY,
-                atualizado_em TEXT,
-                origem_mtime REAL
-            )
-        """)
+        colunas = {r[1] for r in conn.execute("PRAGMA table_info(sorteios)")}
+        if not colunas or "numero_sorteio" in colunas:
+            _criar_tabelas(conn)
+            return
+        # Reserva escrita antes do backup e da reconstrução. A cópia usa
+        # outra conexão de leitura e não altera o banco original.
+        conn.execute("BEGIN IMMEDIATE")
+        colunas = {r[1] for r in conn.execute("PRAGMA table_info(sorteios)")}
+        if "numero_sorteio" in colunas:
+            return
+        _backup_banco()
+        conn.execute("ALTER TABLE sorteios RENAME TO sorteios_legado_migracao")
+        conn.execute("DROP INDEX IF EXISTS idx_sorteios_modalidade")
+        _criar_tabelas(conn)
+        cursor = conn.execute("SELECT * FROM sorteios_legado_migracao")
+        nomes = [d[0] for d in cursor.description]
+        candidatos = {}
+        conflitos = set()
+        for linha in cursor:
+            r = dict(zip(nomes, linha))
+            mod, concurso = r["modalidade"], r["concurso"]
+            try:
+                if mod == "supersete":
+                    raise SorteioInvalido("Ordem original das colunas não verificável; reimportar da fonte.")
+                dados = validar_sorteio(mod, concurso, r["data"], json.loads(r["bolas"]),
+                                         r.get("rotulo"), json.loads(r["extras"]) if r.get("extras") else None)
+            except (SorteioInvalido, ValueError, TypeError) as e:
+                _quarentena(conn, mod, concurso, "legado", str(e), r)
+                continue
+            chave = (mod, dados[0], dados[5])
+            if chave in conflitos:
+                _quarentena(conn, mod, concurso, "legado", "Identidade conflitante", r)
+            elif chave in candidatos and candidatos[chave][0] != dados:
+                anterior = candidatos.pop(chave)[1]
+                for registro in (anterior, r):
+                    _quarentena(conn, mod, concurso, "legado", "Identidade conflitante", registro)
+                conflitos.add(chave)
+            else:
+                candidatos.setdefault(chave, (dados, r))
+        for (mod, _, _), (dados, _) in candidatos.items():
+            _gravar_validado(conn, mod, dados, "legado")
+        conn.execute("DROP TABLE sorteios_legado_migracao")
+        # Reprocessar as planilhas após a migração para restaurar lacunas.
+        conn.execute("DELETE FROM metadados")
+        total = conn.execute("SELECT COUNT(*) FROM sorteios_quarentena").fetchone()[0]
+        logger.warning("Migração concluída; %s registros em quarentena.", total)
 
-        # Migração: adiciona colunas usadas por modalidades com estrutura
-        # mais complexa do que "uma lista de números por sorteio":
-        #   rotulo -> identifica qual sorteio é, quando um concurso tem
-        #             mais de um (ex.: "1º Sorteio"/"2º Sorteio" na
-        #             Dupla-Sena). NULL nas demais modalidades.
-        #   extras -> números de uma segunda urna associados ao mesmo
-        #             sorteio (ex.: os trevos da +Milionária), guardados
-        #             como JSON. NULL nas demais modalidades.
-        # Isso é feito com ALTER TABLE (em vez de recriar a tabela) para
-        # não perder dados já importados em bancos criados antes desses
-        # dois campos existirem.
-        colunas_existentes = {row[1] for row in conn.execute("PRAGMA table_info(sorteios)").fetchall()}
-        if "rotulo" not in colunas_existentes:
-            conn.execute("ALTER TABLE sorteios ADD COLUMN rotulo TEXT")
-        if "extras" not in colunas_existentes:
-            conn.execute("ALTER TABLE sorteios ADD COLUMN extras TEXT")
+
+def _gravar_validado(conn, modalidade, dados, origem):
+    concurso, data, bolas, rotulo, extras, numero_sorteio = dados
+    valores = (data, json.dumps(bolas), rotulo,
+               json.dumps(extras) if extras is not None else None)
+    anterior = conn.execute("""
+        SELECT data, bolas, rotulo, extras, origem FROM sorteios
+        WHERE modalidade=? AND concurso=? AND numero_sorteio=?
+    """, (modalidade, concurso, numero_sorteio)).fetchone()
+    if anterior:
+        if anterior[:4] == valores:
+            # Confirma a origem mais confiável mesmo sem mudar o resultado.
+            if origem == "api" and anterior[4] != "api":
+                conn.execute("""UPDATE sorteios SET origem=?, atualizado_em=?
+                    WHERE modalidade=? AND concurso=? AND numero_sorteio=?""",
+                    (origem, _agora(), modalidade, concurso, numero_sorteio))
+            return "existente"
+        if anterior[4] == "api" and origem != "api":
+            _quarentena(conn, modalidade, concurso, origem,
+                        "Divergência com resultado da API", dados)
+            return "rejeitado"
+        _quarentena(conn, modalidade, concurso, anterior[4],
+                    "Versão anterior substituída", anterior[:4])
+    conn.execute("""
+        INSERT INTO sorteios
+        (modalidade, concurso, numero_sorteio, data, bolas, rotulo, extras, origem, atualizado_em)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(modalidade, concurso, numero_sorteio) DO UPDATE SET
+          data=excluded.data, bolas=excluded.bolas, rotulo=excluded.rotulo,
+          extras=excluded.extras, origem=excluded.origem, atualizado_em=excluded.atualizado_em
+    """, (modalidade, concurso, numero_sorteio, *valores, origem, _agora()))
+    return "atualizado" if anterior else "inserido"
 
 
 def _metadados_modalidade(modalidade):
@@ -117,11 +243,19 @@ def contar_sorteios(modalidade):
         return cur.fetchone()[0]
 
 
-def mtime_arquivo(modalidade):
-    """Retorna a data de modificação do arquivo Excel da modalidade, ou None se não existir."""
+def caminho_excel(modalidade):
     cfg = LOTERIAS[modalidade]
+    base = Path(os.environ.get("LOTERIAS_DATA_DIR", str(BASE_DIR)))
+    for nome in [cfg["arquivo"], *cfg.get("arquivos_alternativos", [])]:
+        caminho = base / nome
+        if caminho.is_file():
+            return caminho
+    return base / cfg["arquivo"]
+
+
+def mtime_arquivo(modalidade):
     try:
-        return os.path.getmtime(cfg["arquivo"])
+        return caminho_excel(modalidade).stat().st_mtime
     except OSError:
         return None
 
@@ -187,18 +321,8 @@ def formatar_data(valor):
 
 
 def normalizar_concurso(valor):
-    """Converte 1.0 em '1' e remove vazios/NaN."""
-    if valor is None:
-        return ""
-    try:
-        if pd.isna(valor):
-            return ""
-    except (TypeError, ValueError):
-        pass
-    try:
-        return str(int(float(valor)))
-    except (TypeError, ValueError):
-        return str(valor).strip()
+    """Normaliza exclusivamente um identificador válido de concurso."""
+    return concurso_valido(valor)
 
 
 # =====================================================================
@@ -206,93 +330,80 @@ def normalizar_concurso(valor):
 # =====================================================================
 
 def _ler_sorteios_do_excel(modalidade):
-    """
-    Gera (concurso, data_formatada, lista_de_bolas, rotulo, extras) lendo
-    diretamente do arquivo Excel da modalidade. Usado APENAS pela
-    importação — depois de importado, todas as análises leem do SQLite,
-    não mais do Excel.
-
-    Normalmente uma linha do Excel vira UM sorteio (rotulo=None,
-    extras=None). Duas exceções, configuradas em config_loterias.py:
-      - `grupos_sorteio`: a linha vira MAIS DE UM sorteio (ex.: Dupla-Sena,
-        onde cada linha tem os dois sorteios do concurso).
-      - `colunas_trevos`: além das bolas, a linha carrega uma segunda
-        urna de números (ex.: os trevos da +Milionária), anexada como
-        "extras" em cada sorteio gerado.
-    """
+    """Lê as colunas esperadas sem converter dados inválidos silenciosamente."""
     cfg = LOTERIAS[modalidade]
     grupos = cfg.get("grupos_sorteio") or [(None, cfg["colunas_bolas"])]
-    colunas_extras = cfg.get("colunas_trevos")
-
-    dados = pd.read_excel(cfg["arquivo"], sheet_name=None)
-
-    for _, df in dados.items():
+    colunas_extras = cfg.get("colunas_trevos", [])
+    dados = pd.read_excel(caminho_excel(modalidade), sheet_name=None)
+    abas_validas = 0
+    for aba, df in dados.items():
         df.columns = [str(c).strip() for c in df.columns]
-        colunas_disponiveis = set(df.columns)
-
-        for _, row in df.iterrows():
-            concurso = normalizar_concurso(row.get("Concurso"))
-            data_bruta = _extrair_data_bruta(row, colunas_disponiveis)
-            data_fmt = formatar_data(data_bruta)
-
-            extras = None
-            if colunas_extras and all(c in colunas_disponiveis for c in colunas_extras):
-                try:
-                    extras = sorted(int(row[c]) for c in colunas_extras)
-                except (ValueError, TypeError):
-                    extras = None
-
+        colunas = set(df.columns)
+        exigidas = {"Concurso", *colunas_extras, *(c for _, cols in grupos for c in cols)}
+        if not exigidas.issubset(colunas) or not colunas.intersection(_COLUNAS_DATA_POSSIVEIS):
+            logger.warning("Aba ignorada por estrutura incompatível: %s", aba)
+            continue
+        abas_validas += 1
+        for indice, row in df.iterrows():
+            concurso = row.get("Concurso")
+            data = _extrair_data_bruta(row, colunas)
+            extras = [row[c] for c in colunas_extras] if colunas_extras else None
             for rotulo, cols in grupos:
-                cols_presentes = [c for c in cols if c in colunas_disponiveis]
-                if len(cols_presentes) != len(cols):
-                    continue
-                try:
-                    bolas = [int(row[c]) for c in cols_presentes]
-                except (ValueError, TypeError):
-                    continue
-
-                yield concurso, data_fmt, sorted(bolas), rotulo, extras
+                yield aba, indice + 2, concurso, data, [row[c] for c in cols], rotulo, extras
+    if not abas_validas:
+        raise SorteioInvalido("Nenhuma aba possui as colunas esperadas.")
 
 
 def importar_excel_para_banco(modalidade):
-    """
-    Lê o Excel da modalidade e grava cada sorteio no SQLite. Sorteios já
-    existentes (mesma modalidade + concurso + data + bolas) são
-    ignorados automaticamente pela restrição UNIQUE da tabela — portanto
-    é seguro rodar isso quantas vezes quiser, mesmo em Excel com abas
-    duplicadas.
-
-    Retorna {"inseridos": N, "ja_existentes": N, "total_no_excel": N}.
-    """
+    """Valida, deduplica por identidade e guarda divergências em quarentena."""
     inicializar_banco()
-
-    total = 0
-    inseridos = 0
-
+    total = rejeitados = duplicados = 0
+    candidatos = {}
+    conflitos = set()
+    contagens = Counter()
+    mtime = mtime_arquivo(modalidade)
     with conectar() as conn:
-        for concurso, data_fmt, bolas, rotulo, extras in _ler_sorteios_do_excel(modalidade):
+        for aba, linha, concurso, data, bolas, rotulo, extras in _ler_sorteios_do_excel(modalidade):
             total += 1
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO sorteios (modalidade, concurso, data, bolas, rotulo, extras)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    modalidade, concurso, data_fmt, json.dumps(bolas),
-                    rotulo, json.dumps(extras) if extras is not None else None,
-                ),
-            )
-            if cur.rowcount > 0:
-                inseridos += 1
-
-    mtime_atual = mtime_arquivo(modalidade)
-    _registrar_atualizacao(modalidade, mtime_atual)
-
-    return {
-        "inseridos": inseridos,
-        "ja_existentes": total - inseridos,
-        "total_no_excel": total,
-    }
+            registro = dict(aba=aba, linha=linha, concurso=concurso, data=data,
+                            bolas=bolas, rotulo=rotulo, extras=extras)
+            try:
+                dados = validar_sorteio(modalidade, concurso, data, bolas, rotulo, extras)
+            except SorteioInvalido as e:
+                rejeitados += 1
+                _quarentena(conn, modalidade, concurso, "excel", str(e), registro)
+                continue
+            chave = (dados[0], dados[5])
+            if chave in conflitos:
+                rejeitados += 1
+                _quarentena(conn, modalidade, concurso, "excel", "Abas conflitantes", registro)
+            elif chave in candidatos:
+                anterior, reg_anterior = candidatos[chave]
+                if anterior == dados:
+                    duplicados += 1
+                else:
+                    rejeitados += 2
+                    candidatos.pop(chave)
+                    conflitos.add(chave)
+                    for reg in (reg_anterior, registro):
+                        _quarentena(conn, modalidade, concurso, "excel", "Abas conflitantes", reg)
+            else:
+                candidatos[chave] = dados, registro
+        for dados, _ in candidatos.values():
+            contagens[_gravar_validado(conn, modalidade, dados, "excel")] += 1
+        if mtime != mtime_arquivo(modalidade):
+            raise RuntimeError("A planilha mudou durante a importação; tente novamente.")
+        conn.execute("""
+            INSERT INTO metadados(modalidade, atualizado_em, origem_mtime) VALUES(?, ?, ?)
+            ON CONFLICT(modalidade) DO UPDATE SET
+              atualizado_em=excluded.atualizado_em, origem_mtime=excluded.origem_mtime
+        """, (modalidade, _agora(), mtime))
+    rejeitados += contagens["rejeitado"]
+    logger.info("Importação %s: %s inseridos, %s atualizados, %s rejeitados",
+                modalidade, contagens["inserido"], contagens["atualizado"], rejeitados)
+    return {"inseridos": contagens["inserido"], "atualizados": contagens["atualizado"],
+            "ja_existentes": duplicados + contagens["existente"], "rejeitados": rejeitados,
+            "total_no_excel": total}
 
 
 def sincronizar_se_necessario(modalidade):
@@ -319,144 +430,100 @@ def sincronizar_se_necessario(modalidade):
 # forma por todas as análises.
 
 def _inserir_sorteio(modalidade, concurso, data_bruta, bolas, rotulo=None, extras=None):
-    """
-    Insere um único sorteio na tabela `sorteios`. Se já existir um
-    sorteio idêntico (mesma modalidade + concurso + data + bolas), a
-    inserção é ignorada silenciosamente (graças à restrição UNIQUE).
-    Retorna True se um registro novo foi de fato inserido.
-
-    `rotulo` identifica qual sorteio é, para concursos com mais de um
-    (ex.: Dupla-Sena). `extras` guarda números de uma segunda urna
-    associada (ex.: os trevos da +Milionária).
-    """
+    dados = validar_sorteio(modalidade, concurso, data_bruta, bolas, rotulo, extras)
     inicializar_banco()
-    data_fmt = formatar_data(data_bruta)
     with conectar() as conn:
-        cur = conn.execute(
-            """
-            INSERT OR IGNORE INTO sorteios (modalidade, concurso, data, bolas, rotulo, extras)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                modalidade, str(concurso), data_fmt, json.dumps(sorted(bolas)),
-                rotulo, json.dumps(sorted(extras)) if extras is not None else None,
-            ),
-        )
-        return cur.rowcount > 0
+        conn.execute("BEGIN IMMEDIATE")
+        return _gravar_validado(conn, modalidade, dados, "api") == "inserido"
 
 
 def ultimo_concurso_no_banco(modalidade):
-    """Retorna o maior número de concurso já salvo no banco para a modalidade, ou 0."""
     with conectar() as conn:
-        cur = conn.execute(
-            "SELECT concurso FROM sorteios WHERE modalidade = ?",
-            (modalidade,),
-        )
-        numeros = []
-        for (concurso,) in cur.fetchall():
-            try:
-                numeros.append(int(concurso))
-            except (TypeError, ValueError):
-                continue
-        return max(numeros) if numeros else 0
+        return conn.execute("SELECT COALESCE(MAX(CAST(concurso AS INTEGER)), 0) FROM sorteios WHERE modalidade=?",
+                            (modalidade,)).fetchone()[0]
+
+
+def _concursos_completos(conn, modalidade):
+    quantidade = 2 if modalidade == "duplasena" else 1
+    return {int(r[0]) for r in conn.execute("""
+        SELECT concurso FROM sorteios WHERE modalidade=? GROUP BY concurso
+        HAVING COUNT(*)=?
+    """, (modalidade, quantidade))}
+
+
+def _gravar_concurso_api(modalidade, resultado, esperado):
+    concurso = concurso_valido(resultado["concurso"])
+    if concurso != str(esperado):
+        raise SorteioInvalido(f"API devolveu concurso {concurso}, esperado {esperado}.")
+    grupos = [validar_sorteio(modalidade, concurso, resultado["data"], resultado["bolas"],
+               "1º Sorteio" if modalidade == "duplasena" else None, resultado.get("extras"))]
+    if modalidade == "duplasena":
+        grupos.append(validar_sorteio(modalidade, concurso, resultado["data"],
+                                     resultado.get("bolas_2"), "2º Sorteio"))
+    with conectar() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        estados = [_gravar_validado(conn, modalidade, d, "api") for d in grupos]
+        conn.execute("DELETE FROM falhas_sincronizacao WHERE modalidade=? AND concurso=?",
+                     (modalidade, esperado))
+    return "inserido" if "inserido" in estados else "atualizado" if "atualizado" in estados else "existente"
 
 
 def atualizar_via_api_caixa(modalidade, max_concursos_novos=50):
-    """
-    Busca na API pública da Caixa os concursos mais recentes que ainda
-    não estão no banco, e os insere.
-
-    Parâmetros:
-      max_concursos_novos -> limite de segurança para não fazer uma
-                              quantidade enorme de requisições de uma vez
-                              (útil sobretudo na primeira sincronização,
-                              quando o banco pode estar muito atrasado
-                              em relação ao concurso mais recente).
-
-    Retorna um dicionário com o resumo da operação. Não levanta exceção
-    para erros de concursos individuais — eles são coletados em
-    "erros" para que um problema pontual não interrompa os demais.
-    """
-    try:
-        import caixa_api
-    except ImportError as e:
-        raise RuntimeError(
-            "A biblioteca 'requests' não está instalada. Rode: pip install requests --break-system-packages"
-        ) from e
-
+    """Busca lacunas em lotes, priorizando concursos recentes e falhas menos repetidas."""
+    import caixa_api
+    if not 1 <= max_concursos_novos <= 200:
+        raise ValueError("O limite deve estar entre 1 e 200.")
     inicializar_banco()
-
     try:
         mais_recente = caixa_api.buscar_ultimo_concurso(modalidade)
-    except (caixa_api.ErroConexaoApi, caixa_api.RespostaApiInvalida) as e:
-        return {
-            "sucesso": False,
-            "erro_geral": str(e),
-            "novos_inseridos": 0,
-            "erros": [],
-        }
+        ultimo_api = int(concurso_valido(mais_recente["concurso"]))
+        if ultimo_api > 100_000:
+            raise SorteioInvalido("Concurso recente acima do limite de segurança da sincronização.")
+    except (caixa_api.ErroConexaoApi, caixa_api.RespostaApiInvalida, SorteioInvalido) as e:
+        return {"sucesso": False, "erro_geral": str(e), "novos_inseridos": 0, "erros": []}
 
-    concurso_mais_recente_api = int(mais_recente["concurso"])
-    concurso_mais_recente_banco = ultimo_concurso_no_banco(modalidade)
-
-    def _inserir_resultado_api(resultado):
-        """
-        Insere o(s) sorteio(s) de um resultado da API. Normalmente é um
-        só; na Dupla-Sena, a resposta pode trazer um segundo sorteio
-        (campo "bolas_2"), inserido como sorteio adicional do mesmo
-        concurso, rotulado "2º Sorteio". Na +Milionária, "extras" traz
-        os trevos, anexados ao mesmo sorteio.
-        """
-        inseriu_algo = _inserir_sorteio(
-            modalidade, resultado["concurso"], resultado["data"], resultado["bolas"],
-            rotulo="1º Sorteio" if resultado.get("bolas_2") else None,
-            extras=resultado.get("extras"),
-        )
-        if resultado.get("bolas_2"):
-            inseriu_algo = _inserir_sorteio(
-                modalidade, resultado["concurso"], resultado["data"], resultado["bolas_2"],
-                rotulo="2º Sorteio",
-            ) or inseriu_algo
-        return inseriu_algo
-
-    if concurso_mais_recente_banco >= concurso_mais_recente_api:
-        # Já estamos em dia; mesmo assim garante que o concurso mais
-        # recente está salvo (defensivo, caso tenha faltado antes).
-        inserido = _inserir_resultado_api(mais_recente)
-        return {
-            "sucesso": True,
-            "concurso_mais_recente_api": concurso_mais_recente_api,
-            "concurso_mais_recente_banco_antes": concurso_mais_recente_banco,
-            "novos_inseridos": 1 if inserido else 0,
-            "erros": [],
-        }
-
-    primeiro_faltante = concurso_mais_recente_banco + 1
-    total_faltantes = concurso_mais_recente_api - concurso_mais_recente_banco
-
-    if total_faltantes > max_concursos_novos:
-        # Muitos concursos faltando (ex.: primeira sincronização) — busca
-        # só os mais recentes, para não sobrecarregar a API de uma vez.
-        primeiro_faltante = concurso_mais_recente_api - max_concursos_novos + 1
-
-    novos_inseridos = 0
+    antes = ultimo_concurso_no_banco(modalidade)
+    with conectar() as conn:
+        completos = _concursos_completos(conn, modalidade)
+        tentativas = dict(conn.execute(
+            "SELECT concurso, tentativas FROM falhas_sincronizacao WHERE modalidade=?", (modalidade,)))
+    faltantes = [n for n in range(1, ultimo_api + 1) if n not in completos]
+    faltantes.sort(key=lambda n: (tentativas.get(n, 0), -n))
+    # Uma falha persistente não bloqueia todo o histórico; ao mesmo tempo,
+    # reserva-se uma vaga para recuperar falhas transitórias a cada lote.
+    falhas = sorted((n for n in faltantes if n != ultimo_api and n in tentativas),
+                    key=lambda n: (tentativas[n], -n))
+    if falhas and max_concursos_novos > 2:
+        faltantes.remove(falhas[0])
+        faltantes.insert(0, falhas[0])
+    # Sempre reconcilia o último resultado; os demais slots preenchem lacunas.
+    lote = [ultimo_api] + [n for n in faltantes if n != ultimo_api][:max_concursos_novos - 1]
+    # Com limite de 1 e último já presente, usa o único slot para uma lacuna.
+    if max_concursos_novos == 1 and ultimo_api in completos and faltantes:
+        lote = faltantes[:1]
+    estados = Counter()
     erros = []
-
-    for n in range(primeiro_faltante, concurso_mais_recente_api + 1):
+    for n in lote:
         try:
-            resultado = caixa_api.buscar_concurso(modalidade, n)
-            if _inserir_resultado_api(resultado):
-                novos_inseridos += 1
-        except (caixa_api.ErroConexaoApi, caixa_api.RespostaApiInvalida) as e:
+            resultado = mais_recente if n == ultimo_api else caixa_api.buscar_concurso(modalidade, n)
+            estados[_gravar_concurso_api(modalidade, resultado, n)] += 1
+        except (caixa_api.ErroConexaoApi, caixa_api.RespostaApiInvalida, SorteioInvalido) as e:
             erros.append(f"Concurso {n}: {e}")
-
-    return {
-        "sucesso": True,
-        "concurso_mais_recente_api": concurso_mais_recente_api,
-        "concurso_mais_recente_banco_antes": concurso_mais_recente_banco,
-        "novos_inseridos": novos_inseridos,
-        "erros": erros,
-    }
+            logger.warning("Falha de sincronização %s/%s: %s", modalidade, n, e)
+            with conectar() as conn:
+                conn.execute("""
+                    INSERT INTO falhas_sincronizacao(modalidade, concurso, tentativas, erro)
+                    VALUES (?, ?, 1, ?) ON CONFLICT(modalidade, concurso) DO UPDATE SET
+                    tentativas=tentativas+1, erro=excluded.erro
+                """, (modalidade, n, str(e)))
+    with conectar() as conn:
+        completos = _concursos_completos(conn, modalidade)
+    pendentes = ultimo_api - sum(n <= ultimo_api for n in completos)
+    return {"sucesso": True, "concurso_mais_recente_api": ultimo_api,
+            "concurso_mais_recente_banco_antes": antes,
+            "novos_inseridos": estados["inserido"], "atualizados": estados["atualizado"],
+            "pendentes": pendentes, "erros": erros,
+            "historico_completo": pendentes == 0 and not erros}
 
 
 # =====================================================================
@@ -467,7 +534,7 @@ def iterar_sorteios(modalidade):
     """Gera (concurso, data, lista_de_bolas) lendo do SQLite."""
     with conectar() as conn:
         cur = conn.execute(
-            "SELECT concurso, data, bolas FROM sorteios WHERE modalidade = ?",
+            "SELECT concurso, data, bolas FROM sorteios WHERE modalidade = ? ORDER BY CAST(concurso AS INTEGER), numero_sorteio",
             (modalidade,),
         )
         for concurso, data, bolas_json in cur.fetchall():
@@ -483,7 +550,7 @@ def iterar_sorteios_completo(modalidade):
     """
     with conectar() as conn:
         cur = conn.execute(
-            "SELECT concurso, data, bolas, rotulo, extras FROM sorteios WHERE modalidade = ?",
+            "SELECT concurso, data, bolas, rotulo, extras FROM sorteios WHERE modalidade = ? ORDER BY CAST(concurso AS INTEGER), numero_sorteio",
             (modalidade,),
         )
         for concurso, data, bolas_json, rotulo, extras_json in cur.fetchall():
@@ -1021,7 +1088,7 @@ def buscar_concurso_especifico(modalidade, numero_concurso):
     """
     with conectar() as conn:
         cur = conn.execute(
-            "SELECT concurso, data, bolas, rotulo, extras FROM sorteios WHERE modalidade = ? AND concurso = ?",
+            "SELECT concurso, data, bolas, rotulo, extras FROM sorteios WHERE modalidade = ? AND concurso = ? ORDER BY numero_sorteio",
             (modalidade, str(numero_concurso)),
         )
         rows = cur.fetchall()

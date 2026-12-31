@@ -1,7 +1,10 @@
 from collections import Counter
 import json
+import logging
+import os
+import secrets
 
-from flask import Flask, request, redirect, url_for, render_template_string, session
+from flask import Flask, request, redirect, url_for, render_template_string, session, abort
 from markupsafe import escape
 
 from config_loterias import LOTERIAS
@@ -23,9 +26,30 @@ from loterias_core import (
 )
 
 app = Flask(__name__)
-# Necessário para usar session. Em produção, defina isso via variável de
-# ambiente em vez de deixar fixo no código.
-app.secret_key = "troque-esta-chave-em-producao"
+# Chave estável via variável de ambiente; uso local funciona sem configuração.
+app.secret_key = os.environ.get("LOTERIAS_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  MAX_CONTENT_LENGTH=64 * 1024, MAX_FORM_MEMORY_SIZE=64 * 1024)
+logging.basicConfig(level=logging.INFO)
+
+
+def csrf_token():
+    if "_csrf" not in session:
+        session["_csrf"] = secrets.token_urlsafe(32)
+    return session["_csrf"]
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+
+@app.before_request
+def verificar_csrf():
+    if request.method == "POST":
+        esperado = session.get("_csrf", "")
+        recebido = request.form.get("_csrf", "")
+        if not esperado or not secrets.compare_digest(esperado.encode(), recebido.encode()):
+            abort(400, description="Formulário inválido ou sessão expirada. Recarregue a página.")
+
 
 # Garante que as tabelas do SQLite existem antes de qualquer requisição.
 inicializar_banco()
@@ -423,7 +447,7 @@ def bolinhas(numeros, destaque=None, frias=None):
 def bolinhas_com_copiar(numeros, **kwargs):
     """Igual a `bolinhas()`, mas com um botão para copiar os números para a área de transferência."""
     texto_numeros = " ".join(str(n) for n in numeros)
-    texto_js = json.dumps(texto_numeros)
+    texto_js = escape(json.dumps(texto_numeros))
     botao = f'<button type="button" class="btn-copiar" onclick="copiarJogo(this, {texto_js})">📋 Copiar</button>'
     return f'<div class="linha-jogo-topo">{bolinhas(numeros, **kwargs)}{botao}</div>'
 
@@ -434,19 +458,22 @@ def registrar_historico(numeros):
     recente primeiro), para exibir como atalhos em "Jogos recentes".
     """
     texto = " ".join(str(n) for n in sorted(numeros))
-    lista = session.get("historico_numeros", [])
-    lista = [x for x in lista if x != texto]
-    lista.insert(0, texto)
-    session["historico_numeros"] = lista[:8]
+    mod = modalidade_atual()
+    lista = session.get("historico_numeros_v2", [])
+    registro = [mod, texto]
+    lista = [x for x in lista if x != registro]
+    lista.insert(0, registro)
+    session["historico_numeros_v2"] = lista[:8]
 
 
 def historico_html():
     """Renderiza os jogos recentes da sessão como chips clicáveis (preenchem o campo)."""
-    lista = session.get("historico_numeros", [])
+    lista = [texto for mod, texto in session.get("historico_numeros_v2", [])
+             if mod == modalidade_atual()]
     if not lista:
         return ""
     chips = "".join(
-        f'<button type="button" class="chip-historico" onclick="preencherNumeros({json.dumps(texto)})">{escape(texto)}</button>'
+        f'<button type="button" class="chip-historico" onclick="preencherNumeros({escape(json.dumps(texto))})">{escape(texto)}</button>'
         for texto in lista
     )
     return f'<div class="secao-titulo">Jogos recentes</div><div class="historico-lista">{chips}</div>'
@@ -570,7 +597,7 @@ def modalidade_atual():
 
 
 def garantir_modalidade():
-    if not modalidade_atual():
+    if modalidade_atual() not in LOTERIAS:
         return False, redirect(url_for("selecionar_modalidade"))
     return True, None
 
@@ -941,6 +968,7 @@ def _conferir_milionaria(cfg):
           (números de {{ trevo_num_min }} a {{ trevo_num_max }}).
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <label>Dezenas principais:<br>
             <input type="text" name="numeros" size="50" value="{{ numeros_digitados }}" placeholder="ex.: 1 2 3 4 5 6">
           </label><br><br>
@@ -990,6 +1018,9 @@ def _conferir_super_sete(cfg):
         try:
             for texto in valores_colunas:
                 digitos = list(map(int, texto.split()))
+                if len(digitos) != len(set(digitos)):
+                    erro_msg = "Não repita dígitos na mesma coluna."
+                    break
                 digitos_por_coluna.append(set(digitos))
         except ValueError:
             digitos_por_coluna = []
@@ -1003,6 +1034,12 @@ def _conferir_super_sete(cfg):
                 if any(d < 0 or d > 9 for d in digitos):
                     erro_msg = f"Coluna {i+1}: dígitos devem estar entre 0 e 9."
                     break
+
+        if not erro_msg:
+            total = sum(map(len, digitos_por_coluna))
+            minimo, maximo = (1, 2) if total <= 14 else (2, 3)
+            if any(not minimo <= len(d) <= maximo for d in digitos_por_coluna):
+                erro_msg = "Distribuição inválida: até 14 dígitos, marque 1 a 2 por coluna; de 15 a 21, marque 2 a 3."
 
         if erro_msg:
             resultado_html = alerta(erro_msg, tipo="erro")
@@ -1051,6 +1088,7 @@ def _conferir_super_sete(cfg):
           não é um conjunto único de números, cada coluna é independente.
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           {{ campos|safe }}
           <br><br>
           <button class="btn" type="submit">Conferir</button>
@@ -1155,6 +1193,7 @@ def conferir():
           (números de {{ min_numero }} a {{ max_numero }}).
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <input
             type="text"
             id="campo-numeros"
@@ -1537,8 +1576,7 @@ def correlacao():
       {aviso_html}
       {tabela_html}
       <p class="sub" style="margin-top:12px;">
-        Lift = 1.0 significa que a dupla aparece junto exatamente como o acaso prevê.
-        Acima de 1.0, aparece mais do que o esperado; abaixo de 1.0, aparece menos.
+        Lift utiliza o produto das frequências individuais como referência. Em sorteios sem reposição, 1,0 não é a referência de um sorteio uniforme; a calibração estatística ainda será revisada.
       </p>
     """
     return render_pagina("Correlação", conteudo, modalidade_atual(), cfg["nome"])
@@ -1690,14 +1728,15 @@ def atualizar_api():
                 msg = (
                     f"Concurso mais recente na API: {resumo['concurso_mais_recente_api']} · "
                     f"Já tínhamos: {resumo['concurso_mais_recente_banco_antes']} · "
-                    f"Novos inseridos agora: {resumo['novos_inseridos']}"
+                    f"Novos inseridos agora: {resumo['novos_inseridos']} · "
+                    f"Atualizados: {resumo['atualizados']} · Pendentes: {resumo['pendentes']}"
                 )
                 partes = [alerta(msg, tipo=tipo)]
                 if resumo["erros"]:
                     partes.append(alerta(f"{len(resumo['erros'])} concurso(s) não puderam ser buscados.", tipo="aviso"))
                 resultado_html = "".join(partes)
 
-                if resumo["novos_inseridos"] > 0:
+                if resumo["novos_inseridos"] > 0 or resumo["atualizados"] > 0:
                     _CACHE.pop(mod, None)
 
     ultimo_banco = ultimo_concurso_no_banco(mod)
@@ -1705,9 +1744,10 @@ def atualizar_api():
     conteudo = render_template_string(
         """
         <h2>Atualizar via API da Caixa</h2>
-        <p class="sub">Busca concursos novos direto na API pública da Caixa e adiciona ao banco local.</p>
+        <p class="sub">Busca concursos novos e faltantes direto na API pública da Caixa. Repita a atualização até não haver pendências.</p>
         {{ stats|safe }}
         <form method="post" onsubmit="prepararEnvio(this)">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="btn" type="submit" id="btn-atualizar">Buscar concursos novos agora</button>
         </form>
         {{ resultado_html|safe }}
@@ -1746,25 +1786,27 @@ def atualizar_api_todas():
             if not resumo["sucesso"]:
                 linhas_tabela.append((cfg_mod["nome"], "Falhou", resumo["erro_geral"]))
             else:
-                detalhe = f"concurso mais recente: {resumo['concurso_mais_recente_api']}"
+                detalhe = (f"concurso mais recente: {resumo['concurso_mais_recente_api']} · "
+                           f"atualizados: {resumo['atualizados']} · pendentes: {resumo['pendentes']}")
                 if resumo["erros"]:
                     detalhe += f" · {len(resumo['erros'])} falha(s) individual(is)"
                 linhas_tabela.append((cfg_mod["nome"], resumo["novos_inseridos"], detalhe))
-                if resumo["novos_inseridos"] > 0:
+                if resumo["novos_inseridos"] > 0 or resumo["atualizados"] > 0:
                     _CACHE.pop(mod, None)
 
         resultado_html = tabela(["Modalidade", "Novos concursos", "Detalhes"], linhas_tabela)
 
     mod_atual = modalidade_atual()
-    nome_atual = LOTERIAS[mod_atual]["nome"] if mod_atual else ""
+    nome_atual = LOTERIAS[mod_atual]["nome"] if mod_atual in LOTERIAS else ""
 
     conteudo = render_template_string(
         """
         <h2>Atualizar TODAS as modalidades via API da Caixa</h2>
         <p class="sub">
-          Busca concursos novos para todas as 6 modalidades em uma única operação.
+          Busca concursos novos e lacunas nas nove modalidades, em lotes limitados.
         </p>
         <form method="post" onsubmit="prepararEnvio()">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="btn" type="submit" id="btn-atualizar-todas">Atualizar todas agora</button>
         </form>
         {{ resultado_html|safe }}
@@ -1861,6 +1903,7 @@ def gerador():
         <h2>Gerador de Jogos</h2>
         {{ aviso_filtro|safe }}
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <fieldset>
             <label>Quantidade de jogos a gerar (1-20):
               <input type="text" name="quantidade_jogos" value="{{ v.quantidade_jogos }}" size="4">
@@ -1981,6 +2024,7 @@ def gerador_estatistico():
         <h2>Gerador Estatístico</h2>
         {{ aviso_forte|safe }}
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <fieldset>
             <legend>Estratégia de sorteio</legend>
             <label style="display:block; margin-bottom:8px;">
@@ -2110,6 +2154,7 @@ def backtest():
           teórica esperada pelo acaso. Não é uma ferramenta de previsão.
         </p>
         <form method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <input type="text" id="campo-numeros" name="numeros" size="60" value="{{ numeros_digitados }}" placeholder="ex.: 1 2 3 4 5 ...">
           <button class="btn" type="submit">Simular</button>
         </form>
@@ -2200,6 +2245,7 @@ def qui_quadrado():
 
     conteudo = f"""
       <h2>Teste Qui-Quadrado de Aderência – {escape(cfg['nome'])}</h2>
+      {alerta("Análise experimental: o p-valor ainda não foi calibrado para sorteios sem reposição. Não use a interpretação como evidência de viés.", tipo="aviso")}
       <p class="sub">Testa se a frequência observada de cada número é compatível com um sorteio uniforme.</p>
       {stat_grid([
           (f"{info['qui_quadrado']:.2f}", "Estatística qui-quadrado"),
@@ -2340,4 +2386,4 @@ def buscar_concurso():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host="127.0.0.1", debug=False)

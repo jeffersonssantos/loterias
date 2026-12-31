@@ -28,3 +28,8 @@ build/
 *.tmp
 .DS_Store
 Thumbs.db
+# Bancos locais, backups da migração e arquivos SQLite auxiliares
+backups/
+*.db-wal
+*.db-shm
+*.db-journal

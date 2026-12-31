@@ -62,7 +62,8 @@ Campos:
 LOTERIAS = {
     "lotofacil": {
         "nome": "Lotofácil",
-        "arquivo": "lotofacil_combinacoes.xlsx",
+        "arquivo": "Lotofacil_combinacoes.xlsx",
+        "arquivos_alternativos": ["lotofacil_combinacoes.xlsx", "Lotofácil_combinaçoes.xlsx"],
         "qtd_dezenas_sorteio": 15,
         "aposta_min": 15,
         "aposta_max": 20,
@@ -74,10 +75,11 @@ LOTERIAS = {
     },
     "megasena": {
         "nome": "Mega-Sena",
-        "arquivo": "megasena_combinacoes.xlsx",
+        "arquivo": "megasena_combinaçoes.xlsx",
+        "arquivos_alternativos": ["megasena_combinacoes.xlsx"],
         "qtd_dezenas_sorteio": 6,
         "aposta_min": 6,
-        "aposta_max": 15,
+        "aposta_max": 20,
         "faixas_premio": [4, 5, 6],
         "min_numero": 1,
         "max_numero": 60,
