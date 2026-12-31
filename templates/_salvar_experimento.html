@@ -1,0 +1,7 @@
+<div class="bt-fields">
+  <div><label for="nome_experimento">Nome para registrar o experimento (opcional)</label>
+  <input id="nome_experimento" name="nome_experimento" maxlength="80" placeholder="Ex.: Análise de referência"></div>
+</div>
+<div><button class="btn btn-secundario" type="submit" name="acao" value="salvar" {% if ultimo is defined and not ultimo %}disabled{% endif %}>Executar e salvar experimento</button>
+<a href="{{ url_for('experimentos_web') }}">Experimentos salvos</a></div>
+<p class="sub">Esta ação executa novamente a configuração atual e guarda o resultado no banco local, sem alterar os concursos. Se os dados mudaram desde a última execução, o resultado também poderá mudar.</p>

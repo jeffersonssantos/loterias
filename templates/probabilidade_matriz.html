@@ -15,6 +15,7 @@
     <div><label for="semente">Semente</label><input id="semente" name="semente" type="number" min="0" max="4294967295" value="{{ valores.semente }}"></div>
   </div>
   <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar">Calcular</button><button class="btn btn-secundario" name="acao" value="exportar">Exportar auditoria JSON</button></div>
+{% include "_salvar_experimento.html" %}
 </form>
 {% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
 {% if resultado %}

@@ -104,6 +104,17 @@ def _criar_tabelas(conn):
         )
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS experimentos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            modalidade TEXT NOT NULL, tipo TEXT NOT NULL, nome TEXT NOT NULL,
+            criado_em TEXT NOT NULL, assinatura TEXT NOT NULL,
+            resumo TEXT NOT NULL, resultado TEXT NOT NULL,
+            tamanho INTEGER NOT NULL CHECK(tamanho>0)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_experimentos_modalidade ON experimentos(modalidade)")
+
 
 def _agora():
     return datetime.now(timezone.utc).isoformat()

@@ -4,7 +4,7 @@ from motor_filtros import MODALIDADES_FILTROS
 from motor_backtest import MODALIDADES_BACKTEST
 from motor_matrizes import MODALIDADES_MATRIZES
 
-VERSAO = "1.1.0"
+VERSAO = "1.3.0"
 
 # endpoint, título, descrição, requer histórico
 GRUPOS = (
@@ -14,6 +14,7 @@ GRUPOS = (
         ("gerador_estatistico", "Gerador estatístico", "Amostragem ponderada para comparação experimental.", True),
         ("editor_filtros", "Editor de filtros", "Configure e reutilize regras de seleção.", False),
         ("fechamento", "Fechamentos combinatórios", "Verifique cobertura, otimize e reduza matrizes.", False),
+        ("otimizacao_orcamento_web", "Otimização por limite", "Maximize cobertura com limite de bilhetes.", False),
         ("matrizes", "Matrizes salvas", "Organize, importe e exporte suas matrizes.", False),
         ("custos", "Custos e premiações", "Calcule cenários com valores informados.", False),
     )),
@@ -25,6 +26,7 @@ GRUPOS = (
         ("probabilidade_matriz_web", "Probabilidade de matrizes", "Calcule cobertura exata ou simulada.", False),
         ("diagnostico_temporal_web", "Diagnóstico temporal", "Teste sobreposição consecutiva e janelas móveis.", True),
         ("laboratorio_estrategias_web", "Laboratório de estratégias", "Separe seleção e avaliação cronológica.", True),
+        ("experimentos_web", "Experimentos salvos", "Consulte e exporte auditorias preservadas.", False),
         ("qui_quadrado", "Qui-quadrado", "Avalie a uniformidade marginal.", True),
     )),
     ("Histórico e padrões", (
@@ -57,11 +59,11 @@ def catalogo(modalidade):
                 continue
             if endpoint == "editor_filtros" and modalidade not in MODALIDADES_FILTROS:
                 continue
-            if endpoint in ("fechamento","custos") and modalidade not in MODALIDADES_FECHAMENTO:
+            if endpoint in ("fechamento","custos","otimizacao_orcamento_web") and modalidade not in MODALIDADES_FECHAMENTO:
                 continue
             if endpoint == "matrizes" and modalidade not in MODALIDADES_MATRIZES:
                 continue
-            if endpoint in ("monte_carlo","monte_carlo_temporal","backtest_temporal","probabilidade_matriz_web","diagnostico_temporal_web","laboratorio_estrategias_web") and modalidade not in MODALIDADES_BACKTEST:
+            if endpoint in ("monte_carlo","monte_carlo_temporal","backtest_temporal","probabilidade_matriz_web","diagnostico_temporal_web","laboratorio_estrategias_web","experimentos_web") and modalidade not in MODALIDADES_BACKTEST:
                 continue
             if endpoint == "backtest" and modalidade == "maismilionaria":
                 continue

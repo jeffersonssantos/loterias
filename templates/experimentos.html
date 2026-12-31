@@ -1,0 +1,39 @@
+<h2>Experimentos salvos – {{ cfg.nome }}</h2>
+<p>Resultados preservados da execução original. Não são recalculados ao consultar ou exportar, mesmo que os concursos sejam atualizados.</p>
+{% include "_estilo_backtest.html" %}
+<form class="botoes-preenchimento" method="get">
+  <label for="tipo">Tipo de experimento</label><select name="tipo" id="tipo"><option value="">Todos</option>{% for k,n in tipos.items() %}<option value="{{ k }}" {% if tipo==k %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  <button class="btn btn-secundario">Filtrar</button>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+<p>{{ registros|length }} registro(s). Compare indicadores apenas quando os parâmetros, recortes e unidades forem compatíveis; diferenças não comprovam superioridade preditiva.</p>
+<div class="tabela-wrap bt-scroll"><table class="tabela-dados">
+<thead><tr><th>Nome / tipo</th><th>Registro (UTC)</th><th>Indicador</th><th>Ações</th></tr></thead><tbody>
+{% for r in registros %}
+<tr><td>{{ r.nome }}<br>{{ tipos[r.tipo] }}</td><td>{{ r.criado_em[:19]|replace('T',' ') }}</td>
+<td>{{ r.resumo.indicador }}: {{ '%.8g'|format(r.resumo.valor) if r.resumo.valor is not none else '—' }} {{ r.resumo.unidade }}</td>
+<td><a href="{{ url_for('experimentos_web',experimento_id=r.id,tipo=tipo) }}">Detalhes</a> · <a href="{{ url_for('exportar_experimento',experimento_id=r.id) }}">JSON</a></td></tr>
+{% else %}<tr><td colspan="4">Nenhum experimento salvo neste filtro.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if selecionado %}
+{% set r=selecionado %}
+<div class="resultado-secao">
+  <h3>{{ r.nome }}</h3>
+  <p>{{ tipos[r.tipo] }} · Versão {{ r.resultado.versao }} · {{ r.tamanho }} bytes</p>
+  <p class="bt-hash">SHA-256 do relatório: {{ r.assinatura }}</p>
+  <p>{{ r.resumo.indicador }}: {{ '%.8g'|format(r.resumo.valor) if r.resumo.valor is not none else '—' }} {{ r.resumo.unidade }}.</p>
+  <details class="bt-audit"><summary>Resumo e parâmetros</summary>
+  <pre class="bt-scroll">{{ r.resumo|tojson(indent=2) }}</pre>
+  {% if r.tipo=='estrategias' %}
+  <pre class="bt-scroll">{{ r.resultado.validacao.parametros|tojson(indent=2) }}</pre>
+  <pre class="bt-scroll">{{ r.resultado.teste.parametros|tojson(indent=2) }}</pre>
+  {% else %}<pre class="bt-scroll">{{ r.resultado.parametros|tojson(indent=2) }}</pre>{% endif %}
+  </details>
+  <p><a href="{{ url_for('exportar_experimento',experimento_id=r.id) }}">Baixar relatório integral e metadados JSON</a></p>
+  <form method="post" class="bt-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="experimento_id" value="{{ r.id }}">
+    <label><input type="checkbox" name="confirmar" value="sim" required> Confirmo a exclusão definitiva deste relatório salvo.</label>
+    <div><button class="btn btn-secundario" name="acao" value="excluir">Excluir relatório</button></div>
+  </form>
+</div>
+{% endif %}
