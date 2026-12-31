@@ -49,9 +49,9 @@ class WebTest(unittest.TestCase):
 
     def test_rotas_estatisticas(self):
         self.client.get("/set/lotofacil")
-        for rota in ("/menu", "/frequencia", "/sequencias", "/dias-semana", "/par-impar",
-                     "/faixas", "/somas", "/atraso", "/correlacao", "/quadrantes",
-                     "/repetidas", "/atualizar-api", "/atualizar-api-todas",
+        for rota in ("/menu", "/frequencia", "/sequencias", "/par-impar",
+                     "/faixas", "/somas", "/atraso", "/correlacao",
+                     "/atualizar-api", "/atualizar-api-todas",
                      "/gerador", "/gerador-estatistico", "/backtest",
                      "/repeticao-consecutiva", "/qui-quadrado", "/padroes", "/concurso"):
             with self.subTest(rota=rota):
@@ -369,6 +369,60 @@ class WebTest(unittest.TestCase):
         self.client.get("/set/supersete")
         self.assertIn("Não disponível",self.client.get("/matrizes").get_data(as_text=True))
         self.assertIn("Não disponível",self.client.get("/custos").get_data(as_text=True))
+
+    def test_painel_catalogo_redirecionamentos_e_analises_sob_demanda(self):
+        from app_web import _CACHE
+        self.client.get("/set/lotofacil")
+        r=self.client.get("/menu")
+        html=r.get_data(as_text=True)
+        self.assertEqual(r.status_code,200)
+        self.assertIn("Validação estatística",html)
+        self.assertIn("Concursos completos",html)
+        self.assertNotIn("/dias-semana",html)
+        self.assertNotIn("/repetidas",html)
+        self.assertNotIn("lotofacil",_CACHE)
+        self.assertEqual(self.client.get("/dias-semana").location,"/menu")
+        self.assertEqual(self.client.get("/repetidas").location,"/repeticao-consecutiva")
+        self.assertEqual(self.client.get("/quadrantes").location,"/padroes#quadrantes")
+        r=self.client.get("/frequencia")
+        self.assertIn('grafico-barras',r.get_data(as_text=True))
+        self.assertNotIn("cdnjs",r.get_data(as_text=True))
+        obj=_CACHE["lotofacil"]["analises"]
+        self.assertEqual(set(obj.resultados),{"frequencia"})
+        self.client.get("/atraso")
+        self.assertEqual(set(obj.resultados),{"frequencia","atraso"})
+        r=self.client.get("/padroes")
+        self.assertIn('id="quadrantes"',r.get_data(as_text=True))
+        self.assertIn("Nem primo nem composto",r.get_data(as_text=True))
+
+    def test_seguranca_e_ativos_locais(self):
+        r=self.client.get("/")
+        self.assertEqual(r.headers["X-Content-Type-Options"],"nosniff")
+        self.assertEqual(r.headers["X-Frame-Options"],"DENY")
+        self.assertIn("frame-ancestors 'none'",r.headers["Content-Security-Policy"])
+        self.assertEqual(r.headers["Cache-Control"],"no-store")
+        self.assertIn("/static/loterias.css",r.get_data(as_text=True))
+        css=self.client.get("/static/loterias.css")
+        try:
+            self.assertEqual(css.status_code,200)
+        finally:
+            css.close()
+
+    def test_catalogo_compativel_com_todas_modalidades(self):
+        from catalogo_web import catalogo
+        from config_loterias import LOTERIAS
+        from app_web import app
+        for mod in LOTERIAS:
+            with self.subTest(mod=mod):
+                self.client.get(f"/set/{mod}")
+                self.assertEqual(self.client.get("/menu").status_code,200)
+                itens=[i for g in catalogo(mod) for i in g["itens"]]
+                for i in itens:
+                    self.assertIn(i["endpoint"],app.view_functions)
+                self.assertEqual(len(itens),len({i["endpoint"] for i in itens}))
+                if mod=="supersete":
+                    self.assertNotIn("fechamento",{i["endpoint"] for i in itens})
+                    self.assertNotIn("matrizes",{i["endpoint"] for i in itens})
 
 
 if __name__ == "__main__":

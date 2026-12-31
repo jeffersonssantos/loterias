@@ -491,22 +491,6 @@ def analise_sequencias(modalidade):
     return {"dist": dist, "draws": draws}
 
 
-def analise_dias_semana(modalidade):
-    dias = Counter()
-    mapa = {
-        0: "Segunda-feira", 1: "Terça-feira", 2: "Quarta-feira",
-        3: "Quinta-feira", 4: "Sexta-feira", 5: "Sábado", 6: "Domingo",
-    }
-
-    for _, data, _ in iterar_sorteios(modalidade):
-        dt = parse_data(data)
-        if dt is None:
-            continue
-        dias[mapa[dt.weekday()]] += 1
-
-    return dias
-
-
 def analise_par_impar(modalidade):
     cfg = LOTERIAS[modalidade]
     padroes = Counter()
@@ -688,39 +672,6 @@ def analise_quadrantes(modalidade):
             total_bolas += 1
 
     return contagem, total_bolas, tamanho_quadrante
-
-
-def analise_combinacoes_repetidas(modalidade):
-    cfg = LOTERIAS[modalidade]
-    qtd = cfg["qtd_dezenas_sorteio"]
-
-    sorteios = []
-    for concurso, data, bolas in iterar_sorteios(modalidade):
-        sorteios.append({"concurso": concurso, "data": data, "bolas": tuple(bolas)})
-
-    def _agrupar(mapa):
-        repetidas = []
-        for numeros, concursos in mapa.items():
-            concursos_unicos = {}
-            for c in concursos:
-                concursos_unicos[(c["concurso"], c["data"])] = c
-            lista = list(concursos_unicos.values())
-            if len(lista) > 1:
-                repetidas.append({"numeros": list(numeros), "concursos": lista})
-        return repetidas
-
-    mapa_full = {}
-    for s in sorteios:
-        mapa_full.setdefault(s["bolas"], []).append(s)
-    repetidas_full = _agrupar(mapa_full)
-
-    mapa_sub = {}
-    for s in sorteios:
-        for sub in combinations(s["bolas"], qtd - 1):
-            mapa_sub.setdefault(sub, []).append(s)
-    repetidas_sub = _agrupar(mapa_sub)
-
-    return repetidas_full, repetidas_sub
 
 
 def analise_repeticao_consecutiva(modalidade):
@@ -1071,44 +1022,41 @@ def buscar_acertos_super_sete(modalidade, digitos_por_coluna):
 # CACHE DE ANÁLISES
 # =====================================================================
 
+class AnalisesSobDemanda:
+    """Cache por modalidade: calcula somente a análise acessada."""
+    def __init__(self, modalidade):
+        self.modalidade = modalidade
+        self.resultados = {}
+        if modalidade == "supersete":
+            self.calculos = {
+                "frequencia_por_coluna": analise_frequencia_por_coluna,
+                "atraso_por_coluna": analise_atraso_por_coluna,
+            }
+        else:
+            self.calculos = {
+                "frequencia": analise_frequencia_numeros,
+                "sequencias": analise_sequencias,
+                "par_impar": analise_par_impar,
+                "faixas": analise_faixas,
+                "somas": analise_somas,
+                "atraso": analise_atraso_numeros,
+                "correlacao": analise_correlacao_numeros,
+                "quadrantes": analise_quadrantes,
+                "repeticao_consecutiva": analise_repeticao_consecutiva,
+                "qui_quadrado": teste_qui_quadrado_uniformidade,
+                "primos": analise_primos,
+                "moldura_centro": analise_moldura_centro,
+            }
+            if modalidade == "maismilionaria":
+                self.calculos["frequencia_trevos"] = analise_frequencia_trevos
+    def __getitem__(self, chave):
+        if chave not in self.resultados:
+            self.resultados[chave] = self.calculos[chave](self.modalidade)
+        return self.resultados[chave]
+
+
 def computar_analises(modalidade):
-    """
-    Executa as análises de uma modalidade, lendo do SQLite. O conjunto
-    de análises depende da estrutura da modalidade:
-      - Super Sete: só as análises por coluna (as genéricas não fazem
-        sentido estatístico aqui — ver comentário na seção acima).
-      - +Milionária: as análises genéricas (sobre os 6 números
-        principais) + a frequência dos trevos.
-      - Demais: o conjunto completo de sempre.
-    """
-    if modalidade == "supersete":
-        return {
-            "frequencia_por_coluna": analise_frequencia_por_coluna(modalidade),
-            "atraso_por_coluna": analise_atraso_por_coluna(modalidade),
-            "dias_semana": analise_dias_semana(modalidade),
-        }
-
-    analises = {
-        "frequencia": analise_frequencia_numeros(modalidade),
-        "sequencias": analise_sequencias(modalidade),
-        "dias_semana": analise_dias_semana(modalidade),
-        "par_impar": analise_par_impar(modalidade),
-        "faixas": analise_faixas(modalidade),
-        "somas": analise_somas(modalidade),
-        "atraso": analise_atraso_numeros(modalidade),
-        "repetidas": analise_combinacoes_repetidas(modalidade),
-        "correlacao": analise_correlacao_numeros(modalidade),
-        "quadrantes": analise_quadrantes(modalidade),
-        "repeticao_consecutiva": analise_repeticao_consecutiva(modalidade),
-        "qui_quadrado": teste_qui_quadrado_uniformidade(modalidade),
-        "primos": analise_primos(modalidade),
-        "moldura_centro": analise_moldura_centro(modalidade),
-    }
-
-    if modalidade == "maismilionaria":
-        analises["frequencia_trevos"] = analise_frequencia_trevos(modalidade)
-
-    return analises
+    return AnalisesSobDemanda(modalidade)
 
 
 # =====================================================================
