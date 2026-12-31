@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ titulo }} · Loterias</title>
+  <script>
+    (function() {
+      var salvo = localStorage.getItem('tema');
+      if (salvo === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='loterias.css') }}">
+
+</head>
+<body>
+<a class="atalho" href="#conteudo">Ir para o conteúdo</a>
+
+<header class="topo">
+  <div class="topo-inner">
+    <div class="marca">
+      <a href="{{ url_for('selecionar_modalidade') }}">Loterias</a>
+      <button class="btn-tema" onclick="alternarTema()" title="Alternar modo escuro/claro" aria-label="Alternar tema" type="button">🌓</button>
+    </div>
+    <nav class="nav" aria-label="Navegação principal">
+      <a href="{{ url_for('selecionar_modalidade') }}">Modalidades</a>
+      {% if modalidade %}
+        <a href="{{ url_for('menu') }}" class="{{ 'ativo' if request.endpoint == 'menu' else '' }}">Painel</a>
+        <span class="modalidade-chip">{{ modalidade_nome }}</span>
+        {% for grupo in grupos %}
+        <details class="nav-grupo">
+          <summary>{{ grupo.nome }}</summary>
+          <div class="nav-links">
+          {% for item in grupo.itens %}
+            <a href="{{ url_for(item.endpoint) }}" {% if request.endpoint == item.endpoint %}aria-current="page" class="ativo"{% endif %}>{{ item.titulo }}</a>
+          {% endfor %}
+          </div>
+        </details>
+        {% endfor %}
+      {% else %}
+        <a href="{{ url_for('atualizar_api_todas') }}">Atualizar todas</a>
+      {% endif %}
+    </nav>
+  </div>
+</header>
+
+<main class="container" id="conteudo">
+  <div class="box">
+    {{ conteudo|safe }}
+  </div>
+  <footer class="rodape">
+    Ferramenta de análise estatística e organização de jogos. Sorteios de loteria são eventos independentes —
+    nenhuma análise histórica muda a probabilidade do próximo concurso.
+    <span class="sub">Versão {{ versao }}</span>
+  </footer>
+</main>
+
+<script>
+  function alternarTema() {
+    var atual = document.documentElement.getAttribute('data-theme');
+    var novo = atual === 'dark' ? '' : 'dark';
+    if (novo) {
+      document.documentElement.setAttribute('data-theme', novo);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    localStorage.setItem('tema', novo || 'light');
+  }
+
+  function copiarJogo(botao, numeros) {
+    navigator.clipboard.writeText(numeros).then(function () {
+      var original = botao.textContent;
+      botao.textContent = '✓ Copiado!';
+      setTimeout(function () { botao.textContent = original; }, 1500);
+    }).catch(function () {
+      var original = botao.textContent;
+      botao.textContent = 'Erro ao copiar';
+      setTimeout(function () { botao.textContent = original; }, 1500);
+    });
+  }
+
+  function preencherNumeros(texto) {
+    var campo = document.getElementById('campo-numeros');
+    if (!campo) return;
+    campo.value = texto;
+    if (typeof atualizarContador === 'function') atualizarContador();
+  }
+</script>
+
+</body>
+</html>

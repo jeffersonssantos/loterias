@@ -1,4 +1,4 @@
-# Loterias
+# Loterias — versão 1.0.0
 
 Aplicação Flask para conferência e análise histórica das modalidades da Caixa.
 Os novos resultados vêm exclusivamente da API pública da Caixa e são
@@ -442,6 +442,54 @@ sem escolhas extras. Super Sete requer outro modelo por coluna.
 As operações são transacionais, parametrizadas e restritas à modalidade.
 Os formulários mantêm a proteção CSRF; o limite global de requisição
 passa a 256 KiB, além dos limites específicos de cada ferramenta.
+
+## Interface e consolidação (fases 12 e 13)
+
+O painel agrupa as funcionalidades por Jogos e matrizes, Validação
+estatística, Histórico e padrões e Dados. O mesmo catálogo alimenta a
+navegação, respeitando as modalidades suportadas. O painel exibe concursos
+completos, confirmados pela API, lacunas conhecidas e último concurso local.
+Quando não há resultados, continuam acessíveis ferramentas independentes
+do histórico.
+
+### Revisão das análises
+
+- **Dias da semana:** removida; mede principalmente o calendário de sorteios,
+  não a distribuição das dezenas.
+- **Combinações repetidas:** removida a pesquisa de repetições completas e
+  parciais no histórico; ela consumia memória sem oferecer comparação
+  teórica. Permanecem a conferência, a repetição entre concursos consecutivos,
+  os filtros de repetidas e a detecção de subapostas duplicadas.
+- **Quadrantes:** integrados a Padrões do volante, junto de primos,
+  compostos, moldura e centro; são descrições do histórico, não previsões.
+  A tabela de primos inclui os valores nem primos nem compostos.
+- **Frequência:** rankings e tabela incluem dezenas com frequência zero.
+- Mantidos pares, ímpares, faixas, somas, sequências, atraso, coocorrência e
+  validações teóricas/temporais por sua utilidade descritiva ou para avaliar
+  restrições e hipóteses explicitamente. Nenhuma delas indica vantagem
+  preditiva por si só.
+
+As URLs antigas redirecionam para o painel, repetição consecutiva ou
+Padrões do volante. Não há exclusão de sorteios, perfis, matrizes ou
+resultados de simulações. O banco e a sincronização Caixa não mudam.
+
+### Arquitetura, desempenho e qualidade
+
+- `catalogo_web.py` centraliza a disponibilidade e a descrição dos módulos.
+- `templates/base.html`, `templates/painel.html` e `static/loterias.css`
+  isolam a estrutura visual, com menu agrupado, tema claro/escuro, foco e
+  adaptação para telas pequenas. Os gráficos HTML/CSS são locais, sem CDN,
+  e expõem os valores em texto.
+- As análises históricas são calculadas sob demanda; a assinatura do banco
+  invalida os resultados em cache quando o histórico muda. O painel não
+  executa os motores estatísticos.
+- Cabeçalhos CSP, anti-iframe, nosniff e referrer-policy reforçam o uso local.
+  A CSP ainda permite scripts/estilos inline porque os formulários legados
+  dependem deles; não substitui revisão de XSS, autenticação ou segurança
+  de um servidor exposto.
+- O workflow de CI executa a suíte em Windows e Linux com Python 3.12 e
+  3.14, em PRs e pushes para main. Testes usam bancos temporários e mocks,
+  sem chamadas reais à Caixa. A homologação visual permanece manual.
 
 ## Segurança e configuração
 

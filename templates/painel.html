@@ -1,0 +1,37 @@
+<section class="painel-topo">
+  <div>
+    <p class="sub">Modalidade selecionada</p>
+    <h2>{{ cfg.nome }}</h2>
+    <a href="{{ url_for('selecionar_modalidade') }}">Trocar modalidade</a>
+  </div>
+  <a class="btn" href="{{ url_for('atualizar_api') }}">Atualizar resultados</a>
+</section>
+<div class="stat-grid painel-status">
+  <div class="stat-card"><div class="stat-valor">{{ status.completos }}</div><div class="stat-rotulo">Concursos completos</div></div>
+  <div class="stat-card"><div class="stat-valor">{{ status.confirmados }}</div><div class="stat-rotulo">Confirmados pela API</div></div>
+  <div class="stat-card"><div class="stat-valor">{{ status.pendentes if status.pendentes is not none else '—' }}</div><div class="stat-rotulo">Lacunas conhecidas</div></div>
+  <div class="stat-card"><div class="stat-valor">{{ ultimo or '—' }}</div><div class="stat-rotulo">Último concurso local</div></div>
+</div>
+{% if not status.completos %}<div class="alerta alerta-aviso">Ainda não há concursos completos. Busque pela API da Caixa. As ferramentas independentes do histórico continuam disponíveis.</div>{% endif %}
+{% if status.erro_ultimo %}<div class="alerta alerta-aviso">Última consulta à Caixa falhou. Dados locais preservados.</div>{% endif %}
+{% if status.a_confirmar %}<p class="sub">{{ status.a_confirmar }} concursos locais ainda não confirmados pela API.</p>{% endif %}
+{% if modalidade == 'duplasena' %}<p class="sub">A Dupla-Sena tem dois sorteios por concurso. A repetição consecutiva compara posições equivalentes.</p>{% elif modalidade == 'maismilionaria' %}<p class="sub">Os geradores, matrizes e análises temporais consideram apenas as dezenas principais. Trevos são tratados na conferência e frequência.</p>{% endif %}
+{% for grupo in grupos %}
+<section class="painel-grupo">
+  <h3>{{ grupo.nome }}</h3>
+  <div class="card-grid painel-grid">
+    {% for item in grupo.itens %}
+    {% if status.completos or not item.historico %}
+    <a class="card-clicavel painel-card" href="{{ url_for(item.endpoint) }}">
+      <span class="titulo-card">{{ item.titulo }}</span>
+      <span class="desc-card">{{ item.descricao }}</span>
+      <span class="painel-seta" aria-hidden="true">→</span>
+    </a>
+    {% endif %}
+    {% endfor %}
+    {% if not status.completos and grupo.itens|selectattr('historico')|list|length == grupo.itens|length %}
+    <p class="sub">Disponível após sincronizar concursos.</p>
+    {% endif %}
+  </div>
+</section>
+{% endfor %}

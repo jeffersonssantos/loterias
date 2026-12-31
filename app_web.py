@@ -1,4 +1,3 @@
-from collections import Counter
 import json
 import logging
 import os
@@ -8,6 +7,7 @@ from flask import Flask, request, redirect, url_for, render_template, render_tem
 from markupsafe import escape
 
 from config_loterias import LOTERIAS
+from catalogo_web import catalogo, VERSAO
 from motor_combinatorio import (
     MODALIDADES_FECHAMENTO, MAX_JOGOS, MAX_CENARIOS, MAX_INTERSECOES,
     parametros_modalidade, desdobrar_completo, fechar_reduzido, verificar_matriz, filtrar_matriz,
@@ -69,6 +69,20 @@ def verificar_csrf():
             abort(400, description="Formulário inválido ou sessão expirada. Recarregue a página.")
 
 
+@app.after_request
+def cabecalhos_seguranca(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; "
+        "base-uri 'none'; form-action 'self'")
+    if response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 # Garante que as tabelas do SQLite existem antes de qualquer requisição.
 inicializar_banco()
 
@@ -91,12 +105,6 @@ ICONE_MODALIDADE = {
     "supersete": "7️⃣",
 }
 
-# Modalidades com estrutura própria, que não seguem o modelo genérico
-# "escolha N de um conjunto único" — usadas para decidir quando mostrar
-# navegação/menu reduzidos e quando pular análises que não fariam sentido.
-MODALIDADES_ESTRUTURA_ESPECIAL = {"maismilionaria", "supersete"}
-
-
 # =================== TEMPLATE BASE / DESIGN SYSTEM ===================
 # Observação: todo conteúdo dinâmico continua sendo passado como variável
 # Jinja (nunca via f-string direto no HTML de fora para dentro). Peças de
@@ -105,350 +113,24 @@ MODALIDADES_ESTRUTURA_ESPECIAL = {"maismilionaria", "supersete"}
 # um número formatado internamente — nunca há injeção de texto digitado
 # pelo usuário sem passar por `escape()` ou pelo autoescaping do Jinja.
 
-BASE_HTML = """
-<!doctype html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ titulo }} · Loterias</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-  <script>
-    (function() {
-      var salvo = localStorage.getItem('tema');
-      if (salvo === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
-    })();
-  </script>
-  <style>
-    :root {
-      --primary: #4f46e5;
-      --primary-dark: #3730a3;
-      --primary-light: #eef2ff;
-      --accent: #f59e0b;
-      --accent-light: #fffbeb;
-      --frio: #0891b2;
-      --frio-light: #ecfeff;
-      --success: #16a34a;
-      --success-light: #f0fdf4;
-      --danger: #dc2626;
-      --danger-light: #fef2f2;
-      --warning: #d97706;
-      --warning-light: #fffbeb;
-      --bg: #f1f5f9;
-      --card-bg: #ffffff;
-      --text: #1e293b;
-      --text-muted: #64748b;
-      --border: #e2e8f0;
-      --radius: 12px;
-      --shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 1px 2px rgba(15, 23, 42, .06);
-      --shadow-hover: 0 8px 20px rgba(15, 23, 42, .12), 0 2px 6px rgba(15, 23, 42, .08);
-    }
-    [data-theme="dark"] {
-      --primary: #818cf8;
-      --primary-dark: #a5b4fc;
-      --primary-light: #312e81;
-      --accent: #fbbf24;
-      --accent-light: #451a03;
-      --frio: #22d3ee;
-      --frio-light: #083344;
-      --success: #4ade80;
-      --success-light: #052e16;
-      --danger: #f87171;
-      --danger-light: #450a0a;
-      --warning: #fbbf24;
-      --warning-light: #451a03;
-      --bg: #0f172a;
-      --card-bg: #1e293b;
-      --text: #e2e8f0;
-      --text-muted: #94a3b8;
-      --border: #334155;
-    }
-    * { box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      margin: 0;
-      padding: 0;
-      line-height: 1.5;
-      transition: background .2s ease, color .2s ease;
-    }
-    a { color: var(--primary); text-decoration: none; }
-    .container { max-width: 1080px; margin: 0 auto; padding: 0 20px 40px; }
 
-    header.topo {
-      background: var(--card-bg);
-      border-bottom: 1px solid var(--border);
-      position: sticky;
-      top: 0;
-      z-index: 10;
-      box-shadow: var(--shadow);
-    }
-    .topo-inner { max-width: 1080px; margin: 0 auto; padding: 14px 20px; }
-    .marca { font-size: 20px; font-weight: 800; color: var(--primary-dark); display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-    .marca a { color: inherit; }
-
-    .nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .nav a, .nav .modalidade-chip {
-      font-size: 13px;
-      padding: 6px 12px;
-      border-radius: 999px;
-      background: var(--bg);
-      color: var(--text-muted);
-      border: 1px solid transparent;
-      white-space: nowrap;
-    }
-    .nav a:hover { background: var(--primary-light); color: var(--primary-dark); }
-    .nav a.ativo { background: var(--primary); color: #fff; font-weight: 600; }
-    .nav .modalidade-chip { background: var(--accent-light); color: var(--warning); font-weight: 700; border: 1px solid #fde68a; }
-    .nav .separador { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
-
-    .box { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px; margin-top: 22px; }
-    h2 { margin-top: 0; color: var(--primary-dark); }
-    h3 { color: var(--text); }
-    .sub { color: var(--text-muted); font-size: 14px; }
-
-    .btn {
-      display: inline-block;
-      padding: 10px 18px;
-      cursor: pointer;
-      background: var(--primary);
-      color: #fff;
-      border: none;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 600;
-      transition: background .15s ease;
-    }
-    .btn:hover { background: var(--primary-dark); }
-    .btn:disabled { background: #a5a5a5; cursor: wait; }
-    .btn-secundario { background: var(--card-bg); color: var(--primary); border: 1px solid var(--primary); }
-    .btn-secundario:hover { background: var(--primary-light); }
-
-    input[type=text] {
-      padding: 10px 12px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 14px;
-      transition: border-color .15s ease;
-    }
-    input[type=text]:focus { outline: none; border-color: var(--primary); }
-    label { font-size: 14px; }
-    fieldset { margin: 14px 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); }
-    legend { padding: 0 6px; font-weight: 600; color: var(--text-muted); font-size: 13px; }
-
-    textarea, pre { width: 100%; }
-    textarea { height: 380px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: monospace; }
-    pre { white-space: pre-wrap; font-size: 13px; background: #f8fafc; border-radius: 8px; padding: 14px; border: 1px solid var(--border); }
-
-    .alerta { padding: 14px 16px; border-radius: var(--radius); margin: 12px 0; font-size: 14px; }
-    .alerta-erro { background: var(--danger-light); color: var(--danger); border: 1px solid #fecaca; }
-    .alerta-aviso { background: var(--warning-light); color: var(--warning); border: 1px solid #fde68a; }
-    .alerta-info { background: var(--primary-light); color: var(--primary-dark); border: 1px solid #c7d2fe; }
-    .alerta-sucesso { background: var(--success-light); color: var(--success); border: 1px solid #bbf7d0; }
-
-    .grafico-container { max-width: 900px; margin: 18px 0; }
-
-    .tabela-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); margin: 14px 0; }
-    table.tabela-dados { border-collapse: collapse; width: 100%; font-size: 14px; }
-    table.tabela-dados th, table.tabela-dados td { padding: 9px 14px; text-align: right; border-bottom: 1px solid var(--border); }
-    table.tabela-dados th:first-child, table.tabela-dados td:first-child { text-align: left; }
-    table.tabela-dados th { background: var(--primary-light); color: var(--primary-dark); font-weight: 700; }
-    table.tabela-dados tbody tr:hover { background: #f8fafc; }
-    table.tabela-dados tbody tr:last-child td { border-bottom: none; }
-
-    .bolinhas-linha { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
-    .bolinha {
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 34px; height: 34px; border-radius: 50%;
-      background: var(--text-muted); color: #fff; font-weight: 700; font-size: 13px;
-      box-shadow: 0 1px 2px rgba(0,0,0,.15);
-    }
-    .bolinha.destaque { background: var(--accent); }
-    .bolinha.fria { background: var(--frio); }
-
-    .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; margin: 14px 0; }
-    .card-clicavel {
-      display: block; background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 18px; transition: box-shadow .15s ease, transform .15s ease; box-shadow: var(--shadow);
-    }
-    .card-clicavel:hover { box-shadow: var(--shadow-hover); transform: translateY(-2px); }
-    .card-clicavel .icone { font-size: 26px; margin-bottom: 6px; }
-    .card-clicavel .titulo-card { font-weight: 700; color: var(--text); margin-bottom: 3px; }
-    .card-clicavel .desc-card { font-size: 13px; color: var(--text-muted); }
-
-    .secao-titulo { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); margin: 22px 0 8px; font-weight: 700; }
-
-    .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 14px 0; }
-    .stat-card { background: var(--primary-light); border-radius: var(--radius); padding: 16px; text-align: center; }
-    .stat-valor { font-size: 26px; font-weight: 800; color: var(--primary-dark); }
-    .stat-rotulo { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
-
-    .resultado-secao { margin: 16px 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); }
-    .resultado-secao h3 { margin: 0 0 8px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
-    .badge { background: var(--primary); color: #fff; font-size: 12px; padding: 3px 10px; border-radius: 999px; font-weight: 700; }
-    .badge.zero { background: var(--border); color: var(--text-muted); }
-    .concurso-item { padding: 10px 0; border-top: 1px dashed var(--border); }
-    .concurso-item:first-child { border-top: none; }
-    .concurso-header { font-size: 13px; color: var(--text-muted); margin-bottom: 4px; }
-
-    .grade-volante { display: inline-flex; flex-direction: column; gap: 4px; margin: 10px 0; }
-    .linha-grade { display: flex; gap: 4px; }
-    .celula-grade {
-      width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
-      border-radius: 6px; color: #fff; font-weight: 700; font-size: 12px;
-    }
-    .celula-grade.vazia { background: transparent; }
-    .legenda-calor { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin: 8px 0 16px; }
-    .barra-calor { width: 120px; height: 10px; border-radius: 999px; background: linear-gradient(to right, #3b82f6, #dc2626); }
-
-    footer.rodape { text-align: center; color: var(--text-muted); font-size: 12px; padding: 30px 20px; }
-
-    .btn-tema {
-      background: none; border: 1px solid var(--border); border-radius: 999px;
-      width: 34px; height: 34px; cursor: pointer; font-size: 15px; color: var(--text);
-      display: inline-flex; align-items: center; justify-content: center;
-    }
-    .btn-copiar {
-      background: none; border: 1px solid var(--border); color: var(--text-muted);
-      font-size: 12px; padding: 4px 10px; border-radius: 999px; cursor: pointer; margin-left: 6px;
-    }
-    .btn-copiar:hover { background: var(--primary-light); color: var(--primary-dark); }
-    .linha-jogo-topo { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-
-    .historico-lista { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-    .chip-historico {
-      background: var(--bg); border: 1px solid var(--border); border-radius: 999px;
-      padding: 6px 12px; font-size: 12px; cursor: pointer; color: var(--text-muted);
-    }
-    .chip-historico:hover { background: var(--primary-light); color: var(--primary-dark); }
-    .botoes-preenchimento { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
-  </style>
-</head>
-<body>
-
-<header class="topo">
-  <div class="topo-inner">
-    <div class="marca">
-      <a href="{{ url_for('selecionar_modalidade') }}">🎰 Sistema de Loterias</a>
-      <button class="btn-tema" onclick="alternarTema()" title="Alternar modo escuro/claro" type="button">🌓</button>
-    </div>
-    <div class="nav">
-      <a href="{{ url_for('selecionar_modalidade') }}" class="{{ 'ativo' if request.path == url_for('selecionar_modalidade') else '' }}">Início</a>
-      <a href="{{ url_for('atualizar_api_todas') }}" class="{{ 'ativo' if request.path == url_for('atualizar_api_todas') else '' }}">Atualizar Todas</a>
-      {% if modalidade %}
-        <span class="separador"></span>
-        <span class="modalidade-chip">{{ icone }} {{ modalidade_nome }}</span>
-        <a href="{{ url_for('menu') }}" class="{{ 'ativo' if request.path == url_for('menu') else '' }}">Menu</a>
-        <a href="{{ url_for('conferir') }}" class="{{ 'ativo' if request.path == url_for('conferir') else '' }}">Conferir</a>
-        {% if modalidade == 'supersete' %}
-          <a href="{{ url_for('buscar_concurso') }}" class="{{ 'ativo' if request.path == url_for('buscar_concurso') else '' }}">Concurso</a>
-          <span class="separador"></span>
-          <a href="{{ url_for('frequencia') }}" class="{{ 'ativo' if request.path == url_for('frequencia') else '' }}">Frequência por Coluna</a>
-          <a href="{{ url_for('atraso') }}" class="{{ 'ativo' if request.path == url_for('atraso') else '' }}">Atraso por Coluna</a>
-          <a href="{{ url_for('dias_semana') }}" class="{{ 'ativo' if request.path == url_for('dias_semana') else '' }}">Dias</a>
-        {% else %}
-          <a href="{{ url_for('gerador') }}" class="{{ 'ativo' if request.path == url_for('gerador') else '' }}">Gerador</a>
-          <a href="{{ url_for('gerador_estatistico') }}" class="{{ 'ativo' if request.path == url_for('gerador_estatistico') else '' }}">Gerador Estatístico</a>
-          {% if modalidade in modalidades_filtros %}
-            <a href="{{ url_for('editor_filtros') }}" class="{{ 'ativo' if request.path == url_for('editor_filtros') else '' }}">Filtros</a>
-          {% endif %}
-          {% if modalidade in modalidades_fechamento %}
-            <a href="{{ url_for('fechamento') }}" class="{{ 'ativo' if request.path == url_for('fechamento') else '' }}">Fechamentos</a>
-            <a href="{{ url_for('custos') }}" class="{{ 'ativo' if request.path == url_for('custos') else '' }}">Custos</a>
-          {% endif %}
-          <a href="{{ url_for('matrizes') }}" class="{{ 'ativo' if request.path == url_for('matrizes') else '' }}">Matrizes</a>
-          <a href="{{ url_for('monte_carlo') }}" class="{{ 'ativo' if request.path in (url_for('monte_carlo'), url_for('monte_carlo_temporal')) else '' }}">Monte Carlo</a>
-          <a href="{{ url_for('backtest_temporal') }}" class="{{ 'ativo' if request.path == url_for('backtest_temporal') else '' }}">Backtest temporal</a>
-          {% if modalidade != 'maismilionaria' %}
-            <a href="{{ url_for('backtest') }}" class="{{ 'ativo' if request.path == url_for('backtest') else '' }}">Backtest</a>
-          {% endif %}
-          <a href="{{ url_for('buscar_concurso') }}" class="{{ 'ativo' if request.path == url_for('buscar_concurso') else '' }}">Concurso</a>
-          <span class="separador"></span>
-          <a href="{{ url_for('frequencia') }}" class="{{ 'ativo' if request.path == url_for('frequencia') else '' }}">Frequência</a>
-          <a href="{{ url_for('sequencias') }}" class="{{ 'ativo' if request.path == url_for('sequencias') else '' }}">Sequências</a>
-          <a href="{{ url_for('dias_semana') }}" class="{{ 'ativo' if request.path == url_for('dias_semana') else '' }}">Dias</a>
-          <a href="{{ url_for('par_impar') }}" class="{{ 'ativo' if request.path == url_for('par_impar') else '' }}">Par/Ímpar</a>
-          <a href="{{ url_for('faixas') }}" class="{{ 'ativo' if request.path == url_for('faixas') else '' }}">Faixas</a>
-          <a href="{{ url_for('somas') }}" class="{{ 'ativo' if request.path == url_for('somas') else '' }}">Somas</a>
-          <a href="{{ url_for('atraso') }}" class="{{ 'ativo' if request.path == url_for('atraso') else '' }}">Atraso</a>
-          <a href="{{ url_for('correlacao') }}" class="{{ 'ativo' if request.path == url_for('correlacao') else '' }}">Correlação</a>
-          <a href="{{ url_for('quadrantes') }}" class="{{ 'ativo' if request.path == url_for('quadrantes') else '' }}">Quadrantes</a>
-          <a href="{{ url_for('repetidas') }}" class="{{ 'ativo' if request.path == url_for('repetidas') else '' }}">Repetidas</a>
-          <a href="{{ url_for('repeticao_consecutiva') }}" class="{{ 'ativo' if request.path == url_for('repeticao_consecutiva') else '' }}">Consecutivos</a>
-          <a href="{{ url_for('qui_quadrado') }}" class="{{ 'ativo' if request.path == url_for('qui_quadrado') else '' }}">Qui-Quadrado</a>
-          <a href="{{ url_for('padroes') }}" class="{{ 'ativo' if request.path == url_for('padroes') else '' }}">Padrões</a>
-        {% endif %}
-        <span class="separador"></span>
-        <a href="{{ url_for('atualizar_api') }}" class="{{ 'ativo' if request.path == url_for('atualizar_api') else '' }}">Atualizar API</a>
-      {% endif %}
-    </div>
-  </div>
-</header>
-
-<div class="container">
-  <div class="box">
-    {{ conteudo|safe }}
-  </div>
-  <footer class="rodape">
-    Ferramenta de análise estatística e organização de jogos. Sorteios de loteria são eventos independentes —
-    nenhuma análise histórica muda a probabilidade do próximo concurso.
-  </footer>
-</div>
-
-<script>
-  function alternarTema() {
-    var atual = document.documentElement.getAttribute('data-theme');
-    var novo = atual === 'dark' ? '' : 'dark';
-    if (novo) {
-      document.documentElement.setAttribute('data-theme', novo);
-    } else {
-      document.documentElement.removeAttribute('data-theme');
-    }
-    localStorage.setItem('tema', novo || 'light');
-  }
-
-  function copiarJogo(botao, numeros) {
-    navigator.clipboard.writeText(numeros).then(function () {
-      var original = botao.textContent;
-      botao.textContent = '✓ Copiado!';
-      setTimeout(function () { botao.textContent = original; }, 1500);
-    }).catch(function () {
-      var original = botao.textContent;
-      botao.textContent = 'Erro ao copiar';
-      setTimeout(function () { botao.textContent = original; }, 1500);
-    });
-  }
-
-  function preencherNumeros(texto) {
-    var campo = document.getElementById('campo-numeros');
-    if (!campo) return;
-    campo.value = texto;
-    if (typeof atualizarContador === 'function') atualizarContador();
-  }
-</script>
-
-</body>
-</html>
-"""
 
 
 def render_pagina(titulo, conteudo_html, modalidade=None, modalidade_nome=""):
     """
     `conteudo_html` já deve ser HTML seguro (gerado por outra chamada a
     render_template_string, ou pelas funções auxiliares desta seção, que
-    sempre escapam texto livre) — por isso o |safe no BASE_HTML é
+    sempre escapam texto livre) — por isso o |safe no template base.html é
     aceitável aqui.
     """
-    return render_template_string(
-        BASE_HTML,
+    return render_template(
+        "base.html",
         titulo=titulo,
         conteudo=conteudo_html,
         modalidade=modalidade,
         modalidade_nome=modalidade_nome,
-        icone=ICONE_MODALIDADE.get(modalidade, "🎲"),
-        modalidades_fechamento=MODALIDADES_FECHAMENTO,
-        modalidades_filtros=MODALIDADES_FILTROS,
+        grupos=catalogo(modalidade),
+        versao=VERSAO,
     )
 
 
@@ -540,42 +222,19 @@ def badge(texto, zero=False):
 
 
 def grafico_barras(canvas_id, labels, valores, titulo_grafico, cor="#4f46e5"):
-    """
-    Gera o HTML (canvas + script) de um gráfico de barras usando Chart.js
-    (carregado via CDN no <head> do BASE_HTML). `labels` e `valores`
-    devem ter o mesmo tamanho.
-
-    Nota: os valores são serializados como JSON diretamente no HTML. Como
-    vêm de números e contagens calculadas internamente (nunca de texto
-    livre digitado pelo usuário), isso não é uma superfície de XSS.
-    """
-    labels_json = json.dumps([str(l) for l in labels], ensure_ascii=False)
-    valores_json = json.dumps([float(v) for v in valores])
-    titulo_json = json.dumps(titulo_grafico, ensure_ascii=False)
-    return f"""
-    <div class="grafico-container">
-      <canvas id="{canvas_id}"></canvas>
-    </div>
-    <script>
-      new Chart(document.getElementById('{canvas_id}'), {{
-        type: 'bar',
-        data: {{
-          labels: {labels_json},
-          datasets: [{{
-            label: {titulo_json},
-            data: {valores_json},
-            backgroundColor: '{cor}',
-            borderRadius: 4
-          }}]
-        }},
-        options: {{
-          responsive: true,
-          plugins: {{ legend: {{ display: false }}, title: {{ display: true, text: {titulo_json} }} }},
-          scales: {{ y: {{ beginAtZero: true }} }}
-        }}
-      }});
-    </script>
-    """
+    """Gráfico HTML/CSS local com rótulos e valores disponíveis sem JavaScript."""
+    dados = [(str(l), float(v)) for l,v in zip(labels,valores)]
+    maior = max((v for _,v in dados),default=0) or 1
+    barras = []
+    for label,v in dados:
+        altura = max(0,min(100,v*100/maior))
+        texto = f"{v:.4g}"
+        barras.append(f'<div class="barra-item" title="{escape(label)}: {escape(texto)}">'
+                      f'<span class="barra-valor">{escape(texto)}</span>'
+                      f'<div class="barra-trilho"><div class="barra-preenchimento" style="height:{altura:.4f}%;background:{escape(cor)}"></div></div>'
+                      f'<span class="barra-rotulo">{escape(label)}</span></div>')
+    return (f'<figure class="grafico-container" id="{escape(canvas_id)}"><figcaption>{escape(titulo_grafico)}</figcaption>'
+            f'<div class="grafico-barras">{"".join(barras)}</div></figure>')
 
 
 def grade_calor(freq, cfg):
@@ -657,54 +316,14 @@ def pagina_erro(erro, cfg):
 
 
 def pagina_sem_dados(cfg):
-    """
-    Tela amigável para quando a modalidade foi selecionada mas ainda não
-    tem nenhum sorteio salvo — não é um
-    erro, é um estado inicial esperado.
-    """
-    conteudo = render_template_string(
-        """
-        <h2>Ainda não há dados para {{ nome }}</h2>
-        {{ aviso|safe }}
-        <p>Carregue os resultados diretamente da Caixa:</p>
-        <div class="card-grid">
-          <a class="card-clicavel" href="{{ url_for('atualizar_api') }}">
-            <div class="icone">☁️</div>
-            <div class="titulo-card">Buscar pela API da Caixa</div>
-            <div class="desc-card">Sincroniza resultados e salva no banco local.</div>
-          </a>
-          {% if suporta_filtros %}
-            <a class="card-clicavel" href="{{ url_for('editor_filtros') }}">
-              <div class="icone">⚙️</div>
-              <div class="titulo-card">Editor de filtros</div>
-              <div class="desc-card">Crie e valide perfis sem depender do histórico.</div>
-            </a>
-            <a class="card-clicavel" href="{{ url_for('monte_carlo') }}">
-              <div class="icone">📊</div>
-              <div class="titulo-card">Monte Carlo</div>
-              <div class="desc-card">Simule a cobertura probabilística de matrizes sem usar o histórico.</div>
-            </a>
-          {% endif %}
-          {% if suporta_matrizes %}
-            <a class="card-clicavel" href="{{ url_for('matrizes') }}"><div class="icone">📁</div><div class="titulo-card">Matrizes salvas</div><div class="desc-card">Salve, importe e reutilize matrizes.</div></a>
-          {% endif %}
-          {% if suporta_fechamento %}
-            <a class="card-clicavel" href="{{ url_for('custos') }}"><div class="icone">🧮</div><div class="titulo-card">Custos e premiações</div><div class="desc-card">Modelo matemático com valores informados.</div></a>
-            <a class="card-clicavel" href="{{ url_for('fechamento') }}">
-              <div class="icone">🧩</div>
-              <div class="titulo-card">Fechamentos combinatórios</div>
-              <div class="desc-card">Geração e verificação sem depender do histórico.</div>
-            </a>
-          {% endif %}
-        </div>
-        """,
-        nome=cfg["nome"],
-        suporta_matrizes=modalidade_atual() in MODALIDADES_MATRIZES,
-        suporta_fechamento=modalidade_atual() in MODALIDADES_FECHAMENTO,
-        suporta_filtros=modalidade_atual() in MODALIDADES_FILTROS,
-        aviso=alerta("Nenhum sorteio foi carregado ainda para esta modalidade.", tipo="aviso"),
-    )
-    return render_pagina("Sem dados", conteudo, modalidade_atual(), cfg["nome"])
+    return render_painel(cfg, modalidade_atual())
+
+
+def render_painel(cfg, mod):
+    conteudo = render_template("painel.html", cfg=cfg, modalidade=mod,
+                               grupos=catalogo(mod), status=status_sincronizacao(mod),
+                               ultimo=ultimo_concurso_no_banco(mod))
+    return render_pagina("Menu", conteudo, mod, cfg["nome"])
 
 
 def pagina_nao_disponivel(cfg, motivo):
@@ -770,126 +389,11 @@ def set_modalidade(modalidade):
 
 @app.route("/menu")
 def menu():
-    cfg, _analises, resp = preparar_modalidade()
-    if resp:
+    ok, resp = garantir_modalidade()
+    if not ok:
         return resp
-
-    def card(endpoint, icone, titulo, desc):
-        return f"""
-          <a class="card-clicavel" href="{url_for(endpoint)}">
-            <div class="icone">{icone}</div>
-            <div class="titulo-card">{escape(titulo)}</div>
-            <div class="desc-card">{escape(desc)}</div>
-          </a>
-        """
-
     mod = modalidade_atual()
-
-    if mod == "supersete":
-        # A Super Sete tem 7 colunas independentes — a maior parte das
-        # análises genéricas não se aplica (ver comentário em
-        # loterias_core.py, seção "SUPER SETE"). Menu reduzido.
-        ferramentas = "".join([
-            card("conferir", "🎫", "Conferir Jogo", "Veja quantos concursos seu jogo teria acertado, coluna a coluna."),
-            card("buscar_concurso", "🔍", "Buscar Concurso", "Veja os dígitos sorteados em um concurso específico."),
-        ])
-        numeros = "".join([
-            card("frequencia", "🔥", "Frequência por Coluna", "Dígito mais e menos sorteado em cada uma das 7 colunas."),
-            card("atraso", "⏳", "Atraso por Coluna", "Há quanto tempo cada dígito não sai, coluna a coluna."),
-        ])
-        concursos = card("dias_semana", "📅", "Dias da Semana", "Concursos por dia da semana.")
-        sistema = card("atualizar_api", "☁️", "Atualizar via API", "Busca concursos novos na Caixa.")
-
-        conteudo = f"""
-          <h2>{escape(cfg['nome'])}</h2>
-          {alerta(
-              "A Super Sete tem uma estrutura bem diferente das outras loterias (7 colunas "
-              "independentes de 0 a 9, em vez de um conjunto único de números) — por isso o menu "
-              "aqui é mais enxuto: só o que faz sentido estatístico para essa estrutura.",
-              tipo="info",
-          )}
-          <div class="secao-titulo">Ferramentas</div>
-          <div class="card-grid">{ferramentas}</div>
-          <div class="secao-titulo">Análises por coluna</div>
-          <div class="card-grid">{numeros}</div>
-          <div class="secao-titulo">Análises de concursos</div>
-          <div class="card-grid">{concursos}</div>
-          <div class="secao-titulo">Sistema</div>
-          <div class="card-grid">{sistema}</div>
-          <p style="margin-top:20px;"><a href="{url_for('selecionar_modalidade')}">← Trocar modalidade</a></p>
-        """
-        return render_pagina("Menu", conteudo, mod, cfg["nome"])
-
-    ferramentas_itens = [
-        card("conferir", "🎫", "Conferir Jogo", "Veja quantas vezes seu jogo teria acertado."),
-        card("gerador", "🎲", "Gerador de Jogos", "Gere jogos aleatórios com filtros."),
-        card("gerador_estatistico", "🧠", "Gerador Estatístico", "Sorteio ponderado por padrões históricos."),
-    ]
-    if mod in MODALIDADES_FILTROS:
-        ferramentas_itens.append(card("editor_filtros", "⚙️", "Editor de filtros", "Perfis reutilizáveis, grupos lógicos e diagnóstico."))
-    if mod in MODALIDADES_MATRIZES:
-        ferramentas_itens.append(card("matrizes", "📁", "Matrizes salvas", "Importe, salve e reutilize seus jogos."))
-    if mod in MODALIDADES_CUSTOS:
-        ferramentas_itens.append(card("custos", "🧮", "Custos e premiações", "Dimensionamento e apuração por cenário informado."))
-    if mod in MODALIDADES_FECHAMENTO:
-        ferramentas_itens.append(card("fechamento", "🧩", "Fechamentos", "Desdobramentos e cobertura combinatória exata."))
-    if mod != "maismilionaria":
-        ferramentas_itens.append(card("backtest", "📈", "Avaliação de jogo fixo", "Compare seu jogo com a probabilidade teórica."))
-    if mod in MODALIDADES_BACKTEST:
-        ferramentas_itens.append(card("backtest_temporal", "📊", "Backtest temporal", "Compare estratégias fora da janela de treinamento."))
-        ferramentas_itens.append(card("monte_carlo", "🎲", "Monte Carlo", "Probabilidades de matrizes e testes de estratégias sob sorteios uniformes."))
-    ferramentas_itens.append(card("buscar_concurso", "🔍", "Buscar Concurso", "Veja as dezenas de um concurso específico."))
-    ferramentas = "".join(ferramentas_itens)
-
-    numeros = "".join([
-        card("frequencia", "🔥", "Frequência", "Números mais e menos sorteados."
-             + (" (+ trevos)" if mod == "maismilionaria" else "")),
-        card("atraso", "⏳", "Atraso", "Há quanto tempo cada número não sai."),
-        card("correlacao", "🔗", "Correlação", "Pares de números que mais saem juntos."),
-        card("quadrantes", "🗺️", "Quadrantes", "Distribuição pelo volante impresso."),
-        card("qui_quadrado", "🧮", "Qui-Quadrado", "Teste estatístico formal de uniformidade."),
-        card("padroes", "🔢", "Padrões", "Primos/compostos e moldura/centro."),
-    ])
-    concursos = "".join([
-        card("sequencias", "📶", "Sequências", "Maiores sequências consecutivas."),
-        card("dias_semana", "📅", "Dias da Semana", "Concursos por dia da semana."),
-        card("par_impar", "⚖️", "Par / Ímpar", "Padrões de pares e ímpares."),
-        card("faixas", "📊", "Faixas", "Distribuição por faixas numéricas."),
-        card("somas", "➕", "Somas", "Estatísticas da soma das dezenas."),
-        card("repetidas", "🔁", "Combinações Repetidas", "Combinações que já se repetiram."),
-        card("repeticao_consecutiva", "🔂", "Repetição Consecutiva", "Números que repetem do concurso anterior."),
-    ])
-    sistema = card("atualizar_api", "☁️", "Atualizar via API", "Busca concursos novos na Caixa.")
-
-    aviso_estrutura = ""
-    if mod == "duplasena":
-        aviso_estrutura = alerta(
-            "A Dupla-Sena tem dois sorteios por concurso — todas as análises abaixo tratam cada "
-            "sorteio (1º e 2º) como um evento independente, o que é estatisticamente correto.",
-            tipo="info",
-        )
-    elif mod == "maismilionaria":
-        aviso_estrutura = alerta(
-            "As análises abaixo consideram só os 6 números principais. A frequência dos trevos "
-            "aparece na própria página de Frequência. O Backtesting ainda não está disponível para "
-            "esta modalidade, por causa da premiação cruzada (números + trevos).",
-            tipo="info",
-        )
-
-    conteudo = f"""
-      <h2>{escape(cfg['nome'])}</h2>
-      {aviso_estrutura}
-      <div class="secao-titulo">Ferramentas</div>
-      <div class="card-grid">{ferramentas}</div>
-      <div class="secao-titulo">Análises de números</div>
-      <div class="card-grid">{numeros}</div>
-      <div class="secao-titulo">Análises de concursos</div>
-      <div class="card-grid">{concursos}</div>
-      <div class="secao-titulo">Sistema</div>
-      <div class="card-grid">{sistema}</div>
-      <p style="margin-top:20px;"><a href="{url_for('selecionar_modalidade')}">← Trocar modalidade</a></p>
-    """
-    return render_pagina("Menu", conteudo, mod, cfg["nome"])
+    return render_painel(LOTERIAS[mod], mod)
 
 
 _NOMES_FAIXA_MILIONARIA = {
@@ -1292,8 +796,9 @@ def frequencia():
         return render_pagina("Frequência", conteudo, mod, cfg["nome"])
 
     freq = analises["frequencia"]
-    quentes = freq.most_common(10)
-    frios = sorted(freq.items(), key=lambda x: x[1])[:10]
+    ordenado = [(n,freq.get(n,0)) for n in range(cfg.get("min_numero",1),cfg["max_numero"]+1)]
+    quentes = sorted(ordenado,key=lambda x:(-x[1],x[0]))[:10]
+    frios = sorted(ordenado,key=lambda x:(x[1],x[0]))[:10]
 
     grade_html = grade_calor(freq, cfg)
 
@@ -1306,7 +811,7 @@ def frequencia():
 
     tabela_html = tabela(
         ["Número", "Vezes sorteado"],
-        [(str(n).zfill(2), q) for n, q in sorted(freq.items())],
+        [(str(n).zfill(2), q) for n, q in ordenado],
     )
 
     trevos_html = ""
@@ -1376,28 +881,7 @@ def sequencias():
 
 @app.route("/dias-semana")
 def dias_semana():
-    cfg, analises, resp = preparar_modalidade()
-    if resp:
-        return resp
-
-    dias = analises["dias_semana"]
-    total = sum(dias.values())
-
-    grafico = grafico_barras(
-        "grafico-dias", list(dias.keys()), list(dias.values()),
-        "Concursos por dia da semana", cor="#10b981",
-    )
-    tabela_html = tabela(
-        ["Dia da semana", "Concursos", "% do total"],
-        [(dia, qtd, f"{(qtd/total*100 if total else 0):.2f}%") for dia, qtd in dias.items()],
-    )
-
-    conteudo = f"""
-      <h2>Dias da Semana – {escape(cfg['nome'])}</h2>
-      {grafico}
-      {tabela_html}
-    """
-    return render_pagina("Dias da Semana", conteudo, modalidade_atual(), cfg["nome"])
+    return redirect(url_for("menu"))
 
 
 @app.route("/par-impar")
@@ -1603,15 +1087,7 @@ def correlacao():
     return render_pagina("Correlação", conteudo, modalidade_atual(), cfg["nome"])
 
 
-@app.route("/quadrantes")
-def quadrantes():
-    cfg, analises, resp = preparar_modalidade()
-    if resp:
-        return resp
-
-    if modalidade_atual() == "supersete":
-        return pagina_nao_disponivel(cfg, 'Esta análise não se aplica à Super Sete, que tem 7 colunas independentes em vez de um conjunto único de números.')
-
+def _quadrantes_html(cfg, analises):
     contagem, total_bolas, tamanho_quadrante = analises["quadrantes"]
     colunas_volante = cfg.get("colunas_volante", 10)
 
@@ -1642,81 +1118,24 @@ def quadrantes():
     )
 
     conteudo = f"""
-      <h2>Quadrantes do Volante – {escape(cfg['nome'])}</h2>
+      <h3 id="quadrantes">Quadrantes do volante</h3>
       <p class="sub">Volante disposto em linhas de {colunas_volante} números (layout comercial padrão).</p>
-      {alerta("Os quadrantes quase sempre têm tamanhos diferentes. Compare pela coluna \'Média por número\' — ela é o que realmente indica se um quadrante saiu mais que o esperado pelo acaso.", tipo="info")}
+      {alerta("Os quadrantes quase sempre têm tamanhos diferentes. Compare pela coluna \'Média por número\' — ela normaliza o tamanho das regiões, mas diferenças não demonstram viés nem previsão.", tipo="info")}
       {grafico}
       {tabela_html}
       <p class="sub">Total de dezenas analisadas: {total_bolas}</p>
     """
-    return render_pagina("Quadrantes", conteudo, modalidade_atual(), cfg["nome"])
+    return conteudo
+
+
+@app.route("/quadrantes")
+def quadrantes():
+    return redirect(url_for("padroes", _anchor="quadrantes"))
 
 
 @app.route("/repetidas")
 def repetidas():
-    cfg, analises, resp = preparar_modalidade()
-    if resp:
-        return resp
-
-    if modalidade_atual() == "supersete":
-        return pagina_nao_disponivel(cfg, 'Esta análise não se aplica à Super Sete, que tem 7 colunas independentes em vez de um conjunto único de números.')
-
-    rep_full, rep_sub = analises["repetidas"]
-
-    def resumo_numeros_mais_repetidos(grupos):
-        contador = Counter()
-        for grupo in grupos:
-            for numero in grupo["numeros"]:
-                contador[numero] += 1
-        return contador
-
-    contador_full = resumo_numeros_mais_repetidos(rep_full)
-    contador_sub = resumo_numeros_mais_repetidos(rep_sub)
-
-    def montar_grupo_html(titulo, grupos):
-        partes = [f'<div class="secao-titulo">{escape(titulo)}</div>']
-        if not grupos:
-            partes.append('<p class="sub">Nenhuma combinação repetida encontrada.</p>')
-            return "".join(partes)
-        for grupo in grupos:
-            partes.append('<div class="resultado-secao">')
-            partes.append(bolinhas(sorted(grupo["numeros"])))
-            partes.append('<div class="concurso-header" style="margin-top:8px;">Concursos e datas:</div>')
-            for c in grupo["concursos"]:
-                partes.append(
-                    f'<div class="sub">Concurso {escape(c.get("concurso",""))} — {escape(c.get("data",""))}</div>'
-                )
-            partes.append('</div>')
-        return "".join(partes)
-
-    html_full = montar_grupo_html(
-        f"Combinações completas repetidas ({cfg['qtd_dezenas_sorteio']}/{cfg['qtd_dezenas_sorteio']})",
-        rep_full,
-    )
-    html_sub = montar_grupo_html(
-        f"Combinações repetidas de {cfg['qtd_dezenas_sorteio'] - 1}/{cfg['qtd_dezenas_sorteio']}",
-        rep_sub,
-    )
-
-    resumo_full_html = (
-        bolinhas([n for n, _ in contador_full.most_common(15)])
-        if contador_full else '<p class="sub">Nenhum número em combinações completas repetidas.</p>'
-    )
-    resumo_sub_html = (
-        bolinhas([n for n, _ in contador_sub.most_common(15)])
-        if contador_sub else '<p class="sub">Nenhum número em combinações parciais repetidas.</p>'
-    )
-
-    conteudo = f"""
-      <h2>Combinações Repetidas – {escape(cfg['nome'])}</h2>
-      {html_full}
-      {html_sub}
-      <div class="secao-titulo">Números mais presentes (completas)</div>
-      {resumo_full_html}
-      <div class="secao-titulo">Números mais presentes (parciais)</div>
-      {resumo_sub_html}
-    """
-    return render_pagina("Repetidas", conteudo, modalidade_atual(), cfg["nome"])
+    return redirect(url_for("menu" if modalidade_atual() == "supersete" else "repeticao_consecutiva"))
 
 
 @app.route("/atualizar-api", methods=["GET", "POST"])
@@ -2840,6 +2259,7 @@ def padroes():
         [
             ("Primo", primos["qtd_primos_possiveis"], cp["primo"], f"{media_primo:.2f}"),
             ("Composto", primos["qtd_compostos_possiveis"], cp["composto"], f"{media_composto:.2f}"),
+            ("Nem primo nem composto", primos["qtd_nenhum_possiveis"], cp["nenhum"], f"{cp['nenhum']/primos['qtd_nenhum_possiveis']:.2f}" if primos["qtd_nenhum_possiveis"] else "—"),
         ],
     )
     grafico_primos = grafico_barras(
@@ -2874,6 +2294,7 @@ def padroes():
       <p class="sub">Divide o volante em borda ("moldura") e miolo ("centro"), como fazem tradicionalmente os apostadores da Lotofácil.</p>
       {grafico_mc}
       {tabela_mc}
+      {_quadrantes_html(cfg, analises)}
     """
     return render_pagina("Padrões", conteudo, modalidade_atual(), cfg["nome"])
 
