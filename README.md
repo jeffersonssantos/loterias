@@ -123,7 +123,69 @@ uma matriz integral atingir essa cota inferior. Limites de execução local:
 interseções por verificação/busca e 6 milhões de avaliações greedy. Os
 limites são rejeitados ou sinalizados como busca parcial; não se confunde
 uma estimativa com cobertura exata. As matrizes podem ser copiadas do campo
-de texto; salvamento e gerenciador de perfis ficam para outra fase.
+de texto; perfis de filtros podem ser salvos, mas as matrizes em si ainda não são persistidas.
+
+## Editor de filtros (fase 6)
+
+No menu **Filtros**, crie, diagnostique, salve, abra, edite ou exclua
+perfis de uma modalidade. Os perfis ficam na tabela SQLite
+`perfis_filtros`, criada de forma aditiva e idempotente na inicialização.
+Não há dependências adicionais ou necessidade de Excel.
+
+O editor visual e o modo JSON suportam grupos E (AND), OU (OR), NÃO
+(NOT, exatamente um filho) e 19 tipos de condição: pares, ímpares,
+soma, primos, Fibonacci, moldura, centro, linha, coluna, quadrante,
+grupo personalizado, dezenas fixas, dezenas excluídas, repetidas de
+uma referência, múltiplos, maior sequência consecutiva, menor salto,
+maior salto e amplitude. Os intervalos são inclusivos; os saltos são
+diferenças entre dezenas consecutivas da lista ordenada. Zero é par,
+Fibonacci e múltiplo, mas não primo. A grade usa o layout analítico
+configurado, que pode diferir do volante oficial.
+
+Para repetições, use uma lista manual ou carregue um concurso existente
+no SQLite (último por padrão; selecione o sorteio na Dupla-Sena). O
+perfil guarda as dezenas da referência, e não uma consulta dinâmica,
+para que o filtro seja reproduzível. Exemplo de definição:
+
+```json
+{
+  "op": "AND",
+  "regras": [
+    {"tipo": "pares", "minimo": 2, "maximo": 4},
+    {"op": "OR", "regras": [
+      {"tipo": "fixas", "numeros": [1, 2]},
+      {"tipo": "grupo", "numeros": [3, 4, 5], "minimo": 1, "maximo": 2}
+    ]}
+  ]
+}
+```
+
+- **Diagnosticar:** utiliza limites matemáticos e, se necessário e dentro
+  dos limites, enumeração exata (até 30 mil combinações e 300 mil
+  avaliações de regras). Sem prova, informa indeterminado; não declara
+  impossível nem inventa uma estimativa.
+- **Geradores:** escolha o perfil no gerador aleatório ou estatístico.
+  Todas as regras existentes continuam valendo em conjunto com o perfil.
+  A busca tem limite de tentativas; um perfil viável pode ser raro demais
+  para completar a quantidade solicitada.
+- **Fechamento reduzido:** o perfil restringe candidatos, mas nunca remove
+  cenários do universo. Os limites de execução consideram o universo
+  original. A cobertura é recalculada exatamente.
+- **Filtrar matriz:** selecione um perfil, cole ou gere uma matriz e
+  clique em Filtrar matriz. São mostrados os bilhetes/cenários antes e
+  depois, a perda em pontos percentuais e os motivos de exclusão.
+  A matriz original não é alterada. Dimensionar, desdobrar completo e
+  verificar matriz continuam independentes do filtro.
+
+Os limites por perfil são 32 regras, 64 nós, cinco níveis e 100
+perfis por modalidade. Os POSTs continuam protegidos por CSRF, e
+as consultas e alterações são parametrizadas e restritas à modalidade.
+
+Filtros de dezenas principais funcionam em oito modalidades; Super Sete
+necessita lógica por coluna. Trevos, Time do Coração e Mês da Sorte não
+são filtrados nesta fase. Fechamentos seguem disponíveis somente nas
+quatro modalidades já contempladas. Filtros não aumentam a probabilidade
+teórica de um bilhete nem garantem prêmio.
 
 ## Revisão matemática
 

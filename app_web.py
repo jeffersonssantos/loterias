@@ -4,17 +4,21 @@ import logging
 import os
 import secrets
 
-from flask import Flask, request, redirect, url_for, render_template, render_template_string, session, abort
+from flask import Flask, request, redirect, url_for, render_template, render_template_string, session, abort, jsonify
 from markupsafe import escape
 
 from config_loterias import LOTERIAS
 from motor_combinatorio import (
     MODALIDADES_FECHAMENTO, MAX_JOGOS, MAX_CENARIOS, MAX_INTERSECOES,
-    parametros_modalidade, desdobrar_completo, fechar_reduzido, verificar_matriz,
+    parametros_modalidade, desdobrar_completo, fechar_reduzido, verificar_matriz, filtrar_matriz,
 )
 from motor_estatistico import probabilidade_hipergeometrica
+from motor_filtros import (MODALIDADES_FILTROS, TIPOS, COM_NUMEROS, COM_INDICE,
+                            compilar_filtro, diagnosticar, limites_grade,
+                            MAX_NOS, MAX_REGRAS, MAX_PROFUNDIDADE)
+from repositorio_filtros import listar_perfis, obter_perfil, salvar_perfil, excluir_perfil
 from loterias_core import (
-    inicializar_banco,
+    inicializar_banco, conectar,
     assinatura_dados,
     status_sincronizacao,
     buscar_acertos,
@@ -336,6 +340,9 @@ BASE_HTML = """
         {% else %}
           <a href="{{ url_for('gerador') }}" class="{{ 'ativo' if request.path == url_for('gerador') else '' }}">Gerador</a>
           <a href="{{ url_for('gerador_estatistico') }}" class="{{ 'ativo' if request.path == url_for('gerador_estatistico') else '' }}">Gerador Estatístico</a>
+          {% if modalidade in modalidades_filtros %}
+            <a href="{{ url_for('editor_filtros') }}" class="{{ 'ativo' if request.path == url_for('editor_filtros') else '' }}">Filtros</a>
+          {% endif %}
           {% if modalidade in modalidades_fechamento %}
             <a href="{{ url_for('fechamento') }}" class="{{ 'ativo' if request.path == url_for('fechamento') else '' }}">Fechamentos</a>
           {% endif %}
@@ -427,6 +434,7 @@ def render_pagina(titulo, conteudo_html, modalidade=None, modalidade_nome=""):
         modalidade_nome=modalidade_nome,
         icone=ICONE_MODALIDADE.get(modalidade, "🎲"),
         modalidades_fechamento=MODALIDADES_FECHAMENTO,
+        modalidades_filtros=MODALIDADES_FILTROS,
     )
 
 
@@ -651,6 +659,13 @@ def pagina_sem_dados(cfg):
             <div class="titulo-card">Buscar pela API da Caixa</div>
             <div class="desc-card">Sincroniza resultados e salva no banco local.</div>
           </a>
+          {% if suporta_filtros %}
+            <a class="card-clicavel" href="{{ url_for('editor_filtros') }}">
+              <div class="icone">⚙️</div>
+              <div class="titulo-card">Editor de filtros</div>
+              <div class="desc-card">Crie e valide perfis sem depender do histórico.</div>
+            </a>
+          {% endif %}
           {% if suporta_fechamento %}
             <a class="card-clicavel" href="{{ url_for('fechamento') }}">
               <div class="icone">🧩</div>
@@ -662,6 +677,7 @@ def pagina_sem_dados(cfg):
         """,
         nome=cfg["nome"],
         suporta_fechamento=modalidade_atual() in MODALIDADES_FECHAMENTO,
+        suporta_filtros=modalidade_atual() in MODALIDADES_FILTROS,
         aviso=alerta("Nenhum sorteio foi carregado ainda para esta modalidade.", tipo="aviso"),
     )
     return render_pagina("Sem dados", conteudo, modalidade_atual(), cfg["nome"])
@@ -785,6 +801,8 @@ def menu():
         card("gerador", "🎲", "Gerador de Jogos", "Gere jogos aleatórios com filtros."),
         card("gerador_estatistico", "🧠", "Gerador Estatístico", "Sorteio ponderado por padrões históricos."),
     ]
+    if mod in MODALIDADES_FILTROS:
+        ferramentas_itens.append(card("editor_filtros", "⚙️", "Editor de filtros", "Perfis reutilizáveis, grupos lógicos e diagnóstico."))
     if mod in MODALIDADES_FECHAMENTO:
         ferramentas_itens.append(card("fechamento", "🧩", "Fechamentos", "Desdobramentos e cobertura combinatória exata."))
     if mod != "maismilionaria":
@@ -1800,6 +1818,113 @@ def atualizar_api_todas():
     return render_pagina("Atualizar Todas", conteudo, mod_atual, nome_atual)
 
 
+def _perfil_filtro(modalidade, perfil_id):
+    if not perfil_id:
+        return None
+    return obter_perfil(modalidade, int(perfil_id))
+
+
+def _filtro_gerador(modalidade, perfil_id, k):
+    perfil = _perfil_filtro(modalidade, perfil_id)
+    if perfil is None:
+        return None
+    filtro = perfil["filtro"]
+    if diagnosticar(filtro, k)["situacao"] == "incompativel":
+        raise ValueError("O perfil é incompatível com a quantidade de dezenas informada.")
+    return filtro
+
+
+@app.route("/filtros/referencia")
+def referencia_filtros():
+    """Retorna exclusivamente uma referência armazenada no SQLite local."""
+    mod = modalidade_atual()
+    if mod not in MODALIDADES_FILTROS:
+        return jsonify(erro="Selecione uma modalidade compatível."), 400
+    try:
+        numero_sorteio = int(request.args.get("sorteio", "1"))
+        if numero_sorteio not in ((1, 2) if mod == "duplasena" else (1,)):
+            raise ValueError
+        concurso = request.args.get("concurso", "").strip()
+        if concurso:
+            n = int(concurso)
+            if not 1 <= n < 2**63:
+                raise ValueError
+            concurso = str(n)
+    except ValueError:
+        return jsonify(erro="Concurso ou número do sorteio inválido."), 400
+    with conectar() as conn:
+        sql = """SELECT concurso, bolas, origem FROM sorteios
+                 WHERE modalidade=? AND numero_sorteio=?"""
+        params = (mod, numero_sorteio)
+        if concurso:
+            sql += " AND concurso=?"
+            params += (concurso,)
+        row = conn.execute(sql + " ORDER BY CAST(concurso AS INTEGER) DESC LIMIT 1", params).fetchone()
+    if row is None:
+        return jsonify(erro="Resultado não encontrado no banco local."), 404
+    return jsonify(concurso=row[0], sorteio=numero_sorteio, numeros=json.loads(row[1]), origem=row[2])
+
+
+@app.route("/filtros", methods=["GET", "POST"])
+def editor_filtros():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_FILTROS:
+        return pagina_nao_disponivel(cfg, "A Super Sete necessita de regras próprias por coluna.")
+    padrao = {"op": "AND", "regras": [{"tipo": "pares", "minimo": 0, "maximo": cfg["aposta_max"]}]}
+    definicao = padrao
+    perfil_id, nome, universo = "", "", ""
+    k = str(cfg["aposta_min"])
+    raw = json.dumps(padrao, ensure_ascii=False, indent=2)
+    erro = mensagem = diagnostico = None
+    try:
+        if request.method == "GET":
+            perfil_id = request.args.get("perfil", "")
+            if perfil_id:
+                perfil = _perfil_filtro(mod, perfil_id)
+                nome, definicao = perfil["nome"], perfil["filtro"].definicao
+                perfil_id = str(perfil["id"])
+                raw = json.dumps(definicao, ensure_ascii=False, indent=2)
+        else:
+            acao = request.form.get("acao", "")
+            perfil_id = request.form.get("perfil_id", "").strip()
+            nome = request.form.get("nome", "").strip()
+            raw = request.form.get("definicao", "")
+            universo = request.form.get("universo", "").strip()
+            k = request.form.get("k", str(cfg["aposta_min"])).strip()
+            if acao == "excluir":
+                excluir_perfil(mod, int(perfil_id))
+                return redirect(url_for("editor_filtros"))
+            if len(raw) > 18000 or len(universo) > 450:
+                raise ValueError("Entrada excede os limites do editor.")
+            filtro = compilar_filtro(mod, json.loads(raw))
+            definicao = filtro.definicao
+            raw = json.dumps(definicao, ensure_ascii=False, indent=2)
+            # O diagnóstico é contextual; não se presume inviabilidade para todos os tamanhos.
+            if acao == "diagnosticar":
+                pool = [int(n) for n in universo.split()] if universo else None
+                diagnostico = diagnosticar(filtro, int(k), pool)
+            elif acao in ("salvar", "salvar_novo"):
+                pid = int(perfil_id) if acao == "salvar" and perfil_id else None
+                perfil_id = str(salvar_perfil(mod, nome, definicao, pid))
+                mensagem = "Perfil atualizado." if pid is not None else "Perfil salvo no banco local."
+            else:
+                raise ValueError("Operação desconhecida.")
+    except (ValueError, RecursionError) as exc:
+        erro = "Definição JSON inválida ou profunda demais." if isinstance(exc, (json.JSONDecodeError, RecursionError)) else str(exc)
+    linhas, colunas = limites_grade(mod)
+    conteudo = render_template("filtros.html", cfg=cfg, modalidade=mod, perfis=listar_perfis(mod),
+                               perfil_id=perfil_id, nome=nome, definicao=definicao,
+                               raw=raw, universo=universo, k=k, erro=erro, mensagem=mensagem,
+                               diagnostico=diagnostico, tipos=TIPOS, com_numeros=sorted(COM_NUMEROS),
+                               com_indice=sorted(COM_INDICE), linhas=linhas, colunas=colunas,
+                               max_nos=MAX_NOS, max_regras=MAX_REGRAS, max_profundidade=MAX_PROFUNDIDADE)
+    return render_pagina("Editor de filtros", conteudo, mod, cfg["nome"])
+
+
 @app.route("/fechamento", methods=["GET", "POST"])
 def fechamento():
     ok, resp = garantir_modalidade()
@@ -1813,7 +1938,7 @@ def fechamento():
     valores = {"universo": "", "dezenas": str(cfg["aposta_min"]),
                "condicao": str(cfg["qtd_dezenas_sorteio"]),
                "acertos": str(min(cfg["faixas_premio"])),
-               "multiplicidade": "1", "limite": str(MAX_JOGOS), "matriz": ""}
+               "multiplicidade": "1", "limite": str(MAX_JOGOS), "matriz": "", "perfil_id": ""}
     p = resultado = erro = prob_condicao = None
     if request.method == "POST":
         valores.update({chave: request.form.get(chave, padrao).strip()
@@ -1829,19 +1954,26 @@ def fechamento():
             K = cfg["qtd_dezenas_sorteio"]
             prob_condicao = f"{100 * sum(probabilidade_hipergeometrica(N, K, len(p.universo), k) for k in range(p.condicao, min(K, len(p.universo)) + 1)):.6g}%"
             acao = request.form.get("acao")
+            perfil = _perfil_filtro(mod, valores["perfil_id"])
+            filtro = perfil["filtro"] if perfil else None
             if acao == "completo":
                 resultado = desdobrar_completo(p, int(valores["limite"]))
             elif acao == "reduzido":
-                resultado = fechar_reduzido(p, int(valores["limite"]))
-            elif acao == "verificar":
+                resultado = fechar_reduzido(p, int(valores["limite"]), filtro=filtro)
+            elif acao in ("verificar", "filtrar"):
+                if acao == "filtrar" and filtro is None:
+                    raise ValueError("Selecione um perfil para filtrar a matriz.")
                 if not valores["matriz"]:
                     raise ValueError("Informe pelo menos um bilhete para verificar.")
                 jogos = [[int(n) for n in linha.split()] for linha in valores["matriz"].splitlines() if linha.strip()]
-                resultado = verificar_matriz(p, jogos)
+                resultado = filtrar_matriz(p, jogos, filtro) if acao == "filtrar" else verificar_matriz(p, jogos)
             elif acao != "dimensionar":
                 raise ValueError("Operação de fechamento desconhecida.")
             if resultado is not None:
-                valores["matriz"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
+                if acao == "filtrar":
+                    resultado["matriz_filtrada"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
+                else:
+                    valores["matriz"] = "\n".join(" ".join(f"{n:02d}" for n in jogo) for jogo in resultado["jogos"])
         except ValueError as exc:
             erro = str(exc)
     conteudo = render_template("fechamento.html", nome=cfg["nome"], valores=valores,
@@ -1850,7 +1982,7 @@ def fechamento():
                                sorteadas=cfg["qtd_dezenas_sorteio"], duplasena=mod == "duplasena",
                                p=p, prob_condicao=prob_condicao, resultado=resultado, erro=erro,
                                max_jogos=MAX_JOGOS, max_cenarios=MAX_CENARIOS,
-                               max_intersecoes=MAX_INTERSECOES)
+                               max_intersecoes=MAX_INTERSECOES, perfis=listar_perfis(mod))
     return render_pagina("Fechamentos", conteudo, mod, cfg["nome"])
 
 
@@ -1878,6 +2010,7 @@ def gerador():
         "pares_min": "",
         "pares_max": "",
         "evitar_repetidos": "",
+        "perfil_id": "",
     }
 
     if request.method == "POST":
@@ -1888,6 +2021,7 @@ def gerador():
         valores_form["pares_min"] = request.form.get("pares_min", "").strip()
         valores_form["pares_max"] = request.form.get("pares_max", "").strip()
         valores_form["evitar_repetidos"] = request.form.get("evitar_repetidos", "")
+        valores_form["perfil_id"] = request.form.get("perfil_id", "")
 
         try:
             quantidade_jogos = int(valores_form["quantidade_jogos"])
@@ -1896,8 +2030,9 @@ def gerador():
             soma_max = int(valores_form["soma_max"]) if valores_form["soma_max"] else None
             pares_min = int(valores_form["pares_min"]) if valores_form["pares_min"] else None
             pares_max = int(valores_form["pares_max"]) if valores_form["pares_max"] else None
-        except ValueError:
-            resultado_html = alerta("Preencha os campos numéricos corretamente (apenas números inteiros).", tipo="erro")
+            filtro = _filtro_gerador(modalidade_atual(), valores_form["perfil_id"], numeros_por_jogo)
+        except ValueError as exc:
+            resultado_html = alerta(f"Parâmetros inválidos: {exc}", tipo="erro")
         else:
             if not (1 <= quantidade_jogos <= 20):
                 resultado_html = alerta("Escolha entre 1 e 20 jogos por vez.", tipo="erro")
@@ -1914,6 +2049,7 @@ def gerador():
                     pares_min=pares_min,
                     pares_max=pares_max,
                     evitar_ja_sorteados=evitar,
+                    filtro=filtro,
                 )
                 partes = []
                 if not resultado["jogos"]:
@@ -1925,6 +2061,8 @@ def gerador():
                         f'<p class="sub">Soma: {j["soma"]} · Pares: {j["pares"]} · Ímpares: {j["impares"]}</p>'
                         f'</div>'
                     )
+                if filtro is not None:
+                    partes.append(alerta(f"Candidatos rejeitados pelo perfil: {resultado['rejeitados_perfil']}.", tipo="info"))
                 if resultado["aviso"]:
                     partes.append(alerta(resultado["aviso"], tipo="aviso"))
                 resultado_html = "".join(partes)
@@ -1954,6 +2092,18 @@ def gerador():
               Evitar combinações já sorteadas historicamente (só válido quando "números por jogo" = quantidade oficial sorteada)
             </label>
           </fieldset>
+          <fieldset>
+            <legend>Perfil avançado (opcional)</legend>
+            <label for="perfil_id">Perfil salvo nesta modalidade:</label>
+            <select id="perfil_id" name="perfil_id">
+              <option value="">Sem perfil</option>
+              {% for perfil in perfis %}
+                <option value="{{ perfil.id }}" {% if v.perfil_id == perfil.id|string %}selected{% endif %}>{{ perfil.nome }}</option>
+              {% endfor %}
+            </select>
+            <a href="{{ url_for('editor_filtros') }}">Editar perfis</a>
+            <p class="sub">O perfil é aplicado em conjunto com os filtros acima.</p>
+          </fieldset>
           <button class="btn" type="submit">Gerar jogos</button>
         </form>
         {{ resultado_html|safe }}
@@ -1967,6 +2117,7 @@ def gerador():
         aposta_min=cfg["aposta_min"],
         aposta_max=cfg["aposta_max"],
         v=valores_form,
+        perfis=listar_perfis(modalidade_atual()),
         resultado_html=resultado_html,
     )
     return render_pagina("Gerador de Jogos", conteudo, modalidade_atual(), cfg["nome"])
@@ -1999,6 +2150,7 @@ def gerador_estatistico():
         "soma_min": "",
         "soma_max": "",
         "evitar_repetidos": "",
+        "perfil_id": "",
     }
 
     if request.method == "POST":
@@ -2008,14 +2160,16 @@ def gerador_estatistico():
         valores_form["soma_min"] = request.form.get("soma_min", "").strip()
         valores_form["soma_max"] = request.form.get("soma_max", "").strip()
         valores_form["evitar_repetidos"] = request.form.get("evitar_repetidos", "")
+        valores_form["perfil_id"] = request.form.get("perfil_id", "")
 
         try:
             quantidade_jogos = int(valores_form["quantidade_jogos"])
             numeros_por_jogo = int(valores_form["numeros_por_jogo"])
             soma_min = int(valores_form["soma_min"]) if valores_form["soma_min"] else None
             soma_max = int(valores_form["soma_max"]) if valores_form["soma_max"] else None
-        except ValueError:
-            resultado_html = alerta("Preencha os campos numéricos corretamente (apenas números inteiros).", tipo="erro")
+            filtro = _filtro_gerador(modalidade_atual(), valores_form["perfil_id"], numeros_por_jogo)
+        except ValueError as exc:
+            resultado_html = alerta(f"Parâmetros inválidos: {exc}", tipo="erro")
         else:
             estrategia = valores_form["estrategia"]
             if estrategia not in ("aleatorio", "quentes", "atrasados", "equilibrado"):
@@ -2035,6 +2189,7 @@ def gerador_estatistico():
                     soma_min=soma_min,
                     soma_max=soma_max,
                     evitar_ja_sorteados=evitar,
+                    filtro=filtro,
                 )
                 partes = []
                 if not resultado["jogos"]:
@@ -2046,6 +2201,8 @@ def gerador_estatistico():
                         f'<p class="sub">Soma: {j["soma"]} · Pares: {j["pares"]} · Ímpares: {j["impares"]}</p>'
                         f'</div>'
                     )
+                if filtro is not None:
+                    partes.append(alerta(f"Candidatos rejeitados pelo perfil: {resultado['rejeitados_perfil']}.", tipo="info"))
                 if resultado["aviso"]:
                     partes.append(alerta(resultado["aviso"], tipo="aviso"))
                 resultado_html = "".join(partes)
@@ -2092,6 +2249,18 @@ def gerador_estatistico():
               Evitar combinações já sorteadas historicamente
             </label>
           </fieldset>
+          <fieldset>
+            <legend>Perfil avançado (opcional)</legend>
+            <label for="perfil_id">Perfil salvo nesta modalidade:</label>
+            <select id="perfil_id" name="perfil_id">
+              <option value="">Sem perfil</option>
+              {% for perfil in perfis %}
+                <option value="{{ perfil.id }}" {% if v.perfil_id == perfil.id|string %}selected{% endif %}>{{ perfil.nome }}</option>
+              {% endfor %}
+            </select>
+            <a href="{{ url_for('editor_filtros') }}">Editar perfis</a>
+            <p class="sub">O perfil é aplicado em conjunto com os filtros acima.</p>
+          </fieldset>
           <button class="btn" type="submit">Gerar jogos</button>
         </form>
         {{ resultado_html|safe }}
@@ -2108,6 +2277,7 @@ def gerador_estatistico():
         aposta_min=cfg["aposta_min"],
         aposta_max=cfg["aposta_max"],
         v=valores_form,
+        perfis=listar_perfis(modalidade_atual()),
         resultado_html=resultado_html,
     )
     return render_pagina("Gerador Estatístico", conteudo, modalidade_atual(), cfg["nome"])

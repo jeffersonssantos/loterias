@@ -40,6 +40,15 @@
       <input type="number" id="limite" name="limite" min="1" max="{{ max_jogos }}" value="{{ valores.limite }}" required>
     </div>
   </div>
+  <div>
+    <label for="perfil_id">Perfil de filtros (opcional)</label>
+    <select id="perfil_id" name="perfil_id">
+      <option value="">Sem perfil</option>
+      {% for perfil in perfis %}<option value="{{ perfil.id }}" {% if valores.perfil_id == perfil.id|string %}selected{% endif %}>{{ perfil.nome }}</option>{% endfor %}
+    </select>
+    <a href="{{ url_for('editor_filtros') }}">Editar perfis</a>
+    <p class="sub">O reduzido restringe os candidatos pelo perfil. Desdobrar completo, dimensionar e verificar matriz não aplicam filtros; use Filtrar matriz para comparar a cobertura antes e depois.</p>
+  </div>
   <div class="botoes-preenchimento">
     <button class="btn btn-secundario" type="submit" name="acao" value="dimensionar">Dimensionar</button>
     <button class="btn btn-secundario" type="submit" name="acao" value="completo">Desdobrar completo</button>
@@ -63,6 +72,30 @@
         {% if c.completo %}Cobertura integral da condição especificada.{% else %}Cobertura parcial: não há garantia integral para a meta solicitada.{% endif %}
         {{ resultado.motivo }}
       </div>
+      {% if resultado.candidatos_aprovados is defined %}
+      <p><strong>Candidatos:</strong> {{ resultado.candidatos_aprovados }} aprovados e {{ resultado.candidatos_excluidos }} excluídos pelo perfil. Os cenários da condição permanecem inalterados.</p>
+      {% endif %}
+      {% if resultado.cobertura_antes is defined %}
+      <div class="tabela-wrap">
+        <table class="tabela-dados">
+          <thead><tr><th>Indicador</th><th>Antes</th><th>Depois</th></tr></thead>
+          <tbody>
+            <tr><td>Bilhetes distintos</td><td>{{ resultado.bilhetes_antes }}</td><td>{{ resultado.jogos|length }}</td></tr>
+            <tr><td>Cenários cobertos</td><td>{{ resultado.cobertura_antes.cobertos }}/{{ c.total_cenarios }}</td><td>{{ c.cobertos }}/{{ c.total_cenarios }}</td></tr>
+            <tr><td>Cobertura</td><td>{{ '%.6f'|format(resultado.cobertura_antes.percentual) }}%</td><td>{{ '%.6f'|format(c.percentual) }}%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Bilhetes excluídos: {{ resultado.bilhetes_excluidos }}. Perda de cobertura: {{ '%.6f'|format(resultado.cobertura_antes.percentual - c.percentual) }} pontos percentuais.</p>
+      {% if resultado.motivos_exclusao %}
+      <details><summary>Motivos de exclusão (um jogo pode violar várias regras)</summary>
+        <ul>{% for motivo, quantidade in resultado.motivos_exclusao.items() %}<li>{{ motivo }}: {{ quantidade }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+      <label for="matriz_filtrada">Matriz filtrada (a original permanece abaixo)</label>
+      <textarea id="matriz_filtrada" readonly>{{ resultado.matriz_filtrada }}</textarea>
+      <button class="btn btn-secundario" type="button" onclick="document.getElementById('matriz_filtrada').focus();document.getElementById('matriz_filtrada').select()">Selecionar matriz filtrada</button>
+      {% endif %}
       <div class="stat-grid">
         <div class="stat-card"><div class="stat-valor">{{ resultado.jogos|length }}</div><div class="stat-rotulo">Bilhetes distintos</div></div>
         <div class="stat-card"><div class="stat-valor">{{ '%.6f'|format(c.percentual) }}%</div><div class="stat-rotulo">Cobertura dos cenários</div></div>
@@ -94,6 +127,7 @@
     <textarea id="matriz" name="matriz" maxlength="62000" placeholder="Cole uma matriz para verificar ou gere uma acima.">{{ valores.matriz }}</textarea>
     <div class="botoes-preenchimento">
       <button class="btn btn-secundario" type="submit" name="acao" value="verificar">Verificar matriz</button>
+      <button class="btn" type="submit" name="acao" value="filtrar">Filtrar matriz</button>
       <button class="btn btn-secundario" type="button" onclick="document.getElementById('matriz').focus(); document.getElementById('matriz').select()">Selecionar texto</button>
     </div>
     <p class="sub">Limites locais: {{ max_jogos }} bilhetes, {{ max_cenarios }} cenários e {{ max_intersecoes }} interseções por verificação/busca. Um problema grande pode ser dimensionado sem ser executado.</p>
