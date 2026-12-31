@@ -17,6 +17,10 @@ from motor_filtros import (MODALIDADES_FILTROS, TIPOS, COM_NUMEROS, COM_INDICE,
                             compilar_filtro, diagnosticar, limites_grade,
                             MAX_NOS, MAX_REGRAS, MAX_PROFUNDIDADE)
 from repositorio_filtros import listar_perfis, obter_perfil, salvar_perfil, excluir_perfil
+from motor_backtest import (MODALIDADES_BACKTEST, parametros_backtest, executar_backtest,
+                            MAX_CONCURSOS as MAX_BT_CONCURSOS, MAX_JANELA as MAX_BT_JANELA,
+                            MAX_JOGOS as MAX_BT_JOGOS, MAX_TENTATIVAS as MAX_BT_TENTATIVAS)
+from repositorio_backtest import carregar_registros
 from loterias_core import (
     inicializar_banco, conectar,
     assinatura_dados,
@@ -346,6 +350,7 @@ BASE_HTML = """
           {% if modalidade in modalidades_fechamento %}
             <a href="{{ url_for('fechamento') }}" class="{{ 'ativo' if request.path == url_for('fechamento') else '' }}">Fechamentos</a>
           {% endif %}
+          <a href="{{ url_for('backtest_temporal') }}" class="{{ 'ativo' if request.path == url_for('backtest_temporal') else '' }}">Backtest temporal</a>
           {% if modalidade != 'maismilionaria' %}
             <a href="{{ url_for('backtest') }}" class="{{ 'ativo' if request.path == url_for('backtest') else '' }}">Backtest</a>
           {% endif %}
@@ -806,7 +811,9 @@ def menu():
     if mod in MODALIDADES_FECHAMENTO:
         ferramentas_itens.append(card("fechamento", "🧩", "Fechamentos", "Desdobramentos e cobertura combinatória exata."))
     if mod != "maismilionaria":
-        ferramentas_itens.append(card("backtest", "📈", "Backtesting", "Compare seu jogo com a probabilidade teórica."))
+        ferramentas_itens.append(card("backtest", "📈", "Avaliação de jogo fixo", "Compare seu jogo com a probabilidade teórica."))
+    if mod in MODALIDADES_BACKTEST:
+        ferramentas_itens.append(card("backtest_temporal", "📊", "Backtest temporal", "Compare estratégias fora da janela de treinamento."))
     ferramentas_itens.append(card("buscar_concurso", "🔍", "Buscar Concurso", "Veja as dezenas de um concurso específico."))
     ferramentas = "".join(ferramentas_itens)
 
@@ -2283,6 +2290,60 @@ def gerador_estatistico():
     return render_pagina("Gerador Estatístico", conteudo, modalidade_atual(), cfg["nome"])
 
 
+@app.route("/backtest-temporal", methods=["GET", "POST"])
+def backtest_temporal():
+    """Backtest cronológico, sem carregar análises globais ou usar a API."""
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_BACKTEST:
+        return pagina_nao_disponivel(cfg, "Super Sete exige uma avaliação por coluna.")
+    ultimo = ultimo_concurso_no_banco(mod)
+    fim = max(1, ultimo)
+    valores = {"inicio": str(max(1, fim-99)), "fim": str(fim), "janela": "50",
+               "dezenas": str(cfg["aposta_min"]), "jogos": "3",
+               "meta": str(min((a for a in cfg.get("faixas_premio", []) if a > 0),
+                               default=cfg["qtd_dezenas_sorteio"])),
+               "semente": "42", "origem": "api", "perfil_id": "", "sorteio_referencia": "1"}
+    resultado = erro = nome_perfil = None
+    if request.method == "POST":
+        valores.update({k: request.form.get(k, v).strip() for k, v in valores.items()})
+        try:
+            if valores["origem"] not in ("api", "todos"):
+                raise ValueError("Selecione uma origem válida.")
+            acao = request.form.get("acao", "executar")
+            if acao not in ("executar", "exportar"):
+                raise ValueError("Operação desconhecida.")
+            p = parametros_backtest(mod, int(valores["inicio"]), int(valores["fim"]),
+                                     int(valores["janela"]), int(valores["dezenas"]),
+                                     int(valores["jogos"]), int(valores["meta"]),
+                                     int(valores["semente"]), valores["origem"] == "api",
+                                     int(valores["sorteio_referencia"]))
+            if p.fim > ultimo:
+                raise ValueError("O intervalo termina depois do último concurso local.")
+            perfil = _perfil_filtro(mod, valores["perfil_id"])
+            filtro = perfil["filtro"] if perfil else None
+            nome_perfil = perfil["nome"] if perfil else None
+            resultado = executar_backtest(p, carregar_registros(p), filtro)
+            resultado["perfil"] = {"nome": nome_perfil, "definicao": filtro.definicao} if filtro else None
+            if acao == "exportar":
+                resposta = jsonify(resultado)
+                resposta.headers["Content-Disposition"] = f'attachment; filename="backtest-{mod}-{p.inicio}-{p.fim}.json"'
+                resposta.headers["Cache-Control"] = "no-store"
+                return resposta
+        except ValueError as exc:
+            erro = str(exc)
+    conteudo = render_template("backtest_temporal.html", cfg=cfg, valores=valores,
+                               ultimo=ultimo, perfis=listar_perfis(mod), resultado=resultado,
+                               erro=erro, nome_perfil=nome_perfil, dupla=mod == "duplasena",
+                               max_concursos=MAX_BT_CONCURSOS, max_janela=MAX_BT_JANELA,
+                               max_jogos=MAX_BT_JOGOS, max_tentativas=MAX_BT_TENTATIVAS,
+                               modalidade=mod)
+    return render_pagina("Backtest temporal", conteudo, mod, cfg["nome"])
+
+
 @app.route("/backtest", methods=["GET", "POST"])
 def backtest():
     """
@@ -2349,7 +2410,8 @@ def backtest():
 
     conteudo = render_template_string(
         """
-        <h2>Backtesting</h2>
+        <h2>Avaliação de jogo fixo</h2>
+        <p><a href="{{ url_for('backtest_temporal') }}">Comparar estratégias com backtest temporal</a></p>
         <p class="sub">
           Digite um jogo para comparar o desempenho histórico dele com a probabilidade
           teórica esperada pelo acaso. Não é uma ferramenta de previsão.

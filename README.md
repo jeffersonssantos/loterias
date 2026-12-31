@@ -204,6 +204,75 @@ snapshot para o numerador e denominador e distingue sorteios de concursos.
 Excluir combinações já sorteadas é uma escolha opcional, desativada por
 padrão porque não melhora a probabilidade teórica.
 
+## Backtest temporal de estratégias (fase 7)
+
+Na modalidade selecionada, abra **Backtest temporal**. A avaliação de
+jogo fixo anterior continua disponível separadamente. O motor temporal
+(`motor_backtest.py`) não consulta banco nem rede durante a simulação:
+`repositorio_backtest.py` materializa uma única consulta SQLite delimitada
+ao treino inicial e ao intervalo de teste.
+
+### Metodologia walk-forward
+
+Para avaliar um concurso de número C com uma janela W, o motor utiliza
+somente os concursos de C-W a C-1. Calcula as frequências e os atrasos
+dentro dessa janela e aplica exatamente a transformação de pesos e
+a amostragem sem reposição compartilhadas com o gerador estatístico
+(`motor_estatistico.py`). Os bilhetes são gerados antes de serem comparados
+ao resultado do concurso C. Na Dupla-Sena, ambos os sorteios anteriores
+entram no treino; os bilhetes do concurso-alvo são os mesmos para os dois
+sorteios e nenhum resultado desse concurso entra no treino.
+
+- Por padrão, utiliza exclusivamente concursos completos confirmados pela
+  API. É possível optar por incluir histórico ainda não confirmado; o relatório
+  informa quantos concursos não confirmados foram efetivamente utilizados.
+- Não atravessa lacunas na janela de treino. Concursos sem resultado-alvo,
+  incompletos ou sem W concursos anteriores consecutivos elegíveis são
+  descartados e contabilizados. Datas inconsistentes ou dados inválidos
+  provocam erro explícito.
+- Compara bilhetes distintos de mesmo tamanho e em igual quantidade por
+  método: aleatório sem filtro, quentes, atrasados e equilibrado. Com um
+  perfil opcional, há também aleatório com perfil, e as três estratégias
+  ponderadas respeitam o mesmo perfil. Os jogos podem coincidir entre métodos.
+- Regras de repetidas são reinterpretadas temporalmente: as dezenas salvas
+  são substituídas pelas do concurso imediatamente anterior (escolha o
+  1º ou 2º sorteio na Dupla-Sena). As outras condições permanecem fixas.
+  Nenhuma alteração é feita no perfil persistido.
+- Caso um método não consiga gerar todos os jogos dentro de 120 tentativas,
+  o concurso é excluído de todos os métodos, para não comparar amostras de
+  tamanhos diferentes. O relatório sinaliza essa seleção e suas limitações.
+  A avaliação é limitada a 250 concursos, 500 concursos de treino por janela,
+  10 bilhetes por método e concurso, e 30 mil tentativas no total. Ao atingir
+  o orçamento, concursos elegíveis restantes são sinalizados como não
+  processados; não são inventados resultados.
+
+### Relatório
+
+As médias, distribuições de acertos por bilhete × sorteio e a quantidade
+de sorteios com pelo menos um bilhete na meta são descritas separadamente.
+A expectativa para um bilhete sob o modelo uniforme sem reposição é
+calculada pela distribuição hipergeométrica. A quantidade de bilhetes
+por sorteio não é usada para supor independência entre eles. Não são
+calculados custos, premiações efetivas, p-valores ou intervalos de confiança
+para estratégias nesta fase. Diferenças observadas não demonstram
+vantagem; testes sobre parâmetros escolhidos após observar o histórico
+são exploratórios e podem superestimar o desempenho.
+
+A semente é controlável e cada estratégia/concurso usa um gerador
+pseudoaleatório local, sem modificar o RNG global. O relatório mostra
+assinaturas SHA-256 do recorte de dados e do experimento, incluindo a
+versão, parâmetros e definição do perfil. **Exportar auditoria JSON**
+reexecuta a configuração e disponibiliza todos os jogos, resultados e
+acertos, mais as assinaturas, sem dependência de Excel e sem gravar dados
+no SQLite. Se a base ou o perfil mudar, a assinatura pode mudar.
+A reprodução pode ser conferida no mesmo ambiente e versão do motor.
+
+O backtest de dezenas principais contempla as oito modalidades de urna
+única. Super Sete necessita de um modelo por coluna. Na +Milionária,
+Timemania e Dia de Sorte, trevos, time e mês não são avaliados; meta
+numérica não significa prêmio. A distribuição inclui zero acertos
+(Lotomania), embora a meta de pelo menos N acertos seja positiva.
+
 ## Segurança e configuração
 
 - `LOTERIAS_SECRET_KEY`: opcional para uso local; configure uma chave aleatória
@@ -235,8 +304,8 @@ modificam o banco de trabalho nem dependem de chamadas externas.
 - O qui-quadrado ajustado é assintótico e avalia apenas uniformidade marginal.
   A razão observado/esperado de pares usa a referência uniforme sem reposição.
   Ambos são exploratórios e dependem da qualidade e cobertura do histórico.
-- Backtesting temporal de estratégias, Monte Carlo, custos e multiplicidade
-  de prêmios efetivos continuam em etapas posteriores. A ferramenta atual
-  avalia somente um jogo fixo retrospectivamente.
+- O backtest temporal é descritivo e depende da cobertura do histórico.
+  Simulações Monte Carlo, inferência sobre estratégias, custos e prêmios
+  efetivos continuam em etapas posteriores.
 - Os fechamentos iniciais contemplam Lotofácil, Mega-Sena, Quina e Dupla-Sena.
   Outras modalidades exigem regras específicas de bilhete e premiação.

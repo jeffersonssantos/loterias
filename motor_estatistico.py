@@ -85,3 +85,36 @@ def teste_uniformidade_sem_reposicao(contagens, total_sorteios, K):
         "contribuicoes": contribuicoes,
         "total_sorteios": total_sorteios,
     }
+
+
+def normalizar_pesos(valores, peso_minimo=0.1):
+    """Transformação do gerador estatístico, com piso para todas as dezenas."""
+    if not valores:
+        return []
+    vmin, vmax = min(valores), max(valores)
+    if vmax == vmin:
+        return [1.0 for _ in valores]
+    return [peso_minimo + (1 - peso_minimo) * (v - vmin) / (vmax - vmin) for v in valores]
+
+
+def pesos_estrategia(pool, frequencia, atraso, estrategia):
+    """Mesma regra de ponderação no gerador ao vivo e no backtest temporal."""
+    if estrategia == "aleatorio":
+        return [1.0] * len(pool)
+    if estrategia not in ("quentes", "atrasados", "equilibrado"):
+        raise ValueError("Estratégia desconhecida.")
+    peso_freq = normalizar_pesos([frequencia.get(n, 0) for n in pool])
+    peso_atraso = normalizar_pesos([atraso.get(n, 0) for n in pool])
+    if estrategia == "quentes":
+        return peso_freq
+    if estrategia == "atrasados":
+        return peso_atraso
+    return [(a + b) / 2 for a, b in zip(peso_freq, peso_atraso)]
+
+
+def amostra_ponderada_sem_reposicao(populacao, pesos, k, rng):
+    """Algoritmo de chaves Efraimidis-Spirakis, com RNG explicitamente recebido."""
+    chaves = [(rng.random() ** (1.0 / max(peso, 1e-9)), item)
+              for item, peso in zip(populacao, pesos)]
+    chaves.sort(key=lambda par: par[0], reverse=True)
+    return [item for _, item in chaves[:k]]

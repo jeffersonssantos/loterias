@@ -16,7 +16,8 @@ from itertools import combinations
 
 from config_loterias import LOTERIAS
 from motor_estatistico import (probabilidade_hipergeometrica, probabilidade_coocorrencia,
-                               teste_uniformidade_sem_reposicao)
+                               teste_uniformidade_sem_reposicao, normalizar_pesos,
+                               pesos_estrategia, amostra_ponderada_sem_reposicao)
 
 from validacao_sorteios import SorteioInvalido, concurso_valido, data_valida, validar_sorteio
 
@@ -1213,36 +1214,11 @@ def gerar_jogos(
 # uma ferramenta de previsão.
 
 def _normalizar_pesos(valores, peso_minimo=0.1):
-    """
-    Normaliza uma lista de valores numéricos para pesos no intervalo
-    [peso_minimo, 1.0]. O piso (`peso_minimo`) garante que nenhum número
-    fique com probabilidade zero de ser sorteado.
-    """
-    if not valores:
-        return []
-    vmin, vmax = min(valores), max(valores)
-    if vmax == vmin:
-        return [1.0 for _ in valores]
-    return [peso_minimo + (1 - peso_minimo) * (v - vmin) / (vmax - vmin) for v in valores]
+    return normalizar_pesos(valores, peso_minimo)
 
 
 def _amostra_ponderada_sem_reposicao(populacao, pesos, k):
-    """
-    Sorteia `k` itens de `populacao` SEM reposição, com probabilidade de
-    cada item ser escolhido proporcional ao seu peso — usando o algoritmo
-    de Efraimidis-Spirakis (chave aleatória U^(1/peso), pega-se os k
-    maiores). É estatisticamente equivalente a sortear item por item com
-    pesos e remover o escolhido a cada rodada, mas roda em O(n log n)
-    independente de k, o que é bem mais rápido.
-    """
-    chaves = []
-    for item, peso in zip(populacao, pesos):
-        peso_seguro = max(peso, 1e-9)
-        u = random.random()
-        chave = u ** (1.0 / peso_seguro)
-        chaves.append((chave, item))
-    chaves.sort(key=lambda par: par[0], reverse=True)
-    return [item for _, item in chaves[:k]]
+    return amostra_ponderada_sem_reposicao(populacao, pesos, k, random)
 
 
 def gerar_jogos_estatistico(
@@ -1275,19 +1251,13 @@ def gerar_jogos_estatistico(
     pool = list(range(min_num, max_num + 1))
 
     if estrategia == "aleatorio":
-        pesos_base = [1.0] * len(pool)
+        pesos_base = pesos_estrategia(pool, {}, {}, estrategia)
     else:
         freq = analise_frequencia_numeros(modalidade)
         atraso = analise_atraso_numeros(modalidade)
-        peso_freq = _normalizar_pesos([freq.get(n, 0) for n in pool])
-        peso_atraso = _normalizar_pesos([atraso.get(n, 0) for n in pool])
-
-        if estrategia == "quentes":
-            pesos_base = peso_freq
-        elif estrategia == "atrasados":
-            pesos_base = peso_atraso
-        else:  # "equilibrado"
-            pesos_base = [(a + b) / 2 for a, b in zip(peso_freq, peso_atraso)]
+        # Preserva a estratégia equilibrada como fallback do gerador existente.
+        metodo = estrategia if estrategia in ("quentes", "atrasados") else "equilibrado"
+        pesos_base = pesos_estrategia(pool, freq, atraso, metodo)
 
     ja_sorteados = set()
     if evitar_ja_sorteados and numeros_por_jogo == cfg["qtd_dezenas_sorteio"]:

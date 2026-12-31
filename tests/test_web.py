@@ -189,5 +189,47 @@ class WebTest(unittest.TestCase):
         self.assertIn("6 aprovados e 1 excluídos",r.get_data(as_text=True))
 
 
+    def test_backtest_temporal_rotas_csrf_e_exportacao(self):
+        from repositorio_filtros import salvar_perfil
+        for c in range(2,7):
+            bolas=list(range(c,c+15))
+            core._gravar_concurso_api("lotofacil",{"concurso":str(c),"data":f"{c:02d}/01/2026","bolas":bolas},c)
+        self.client.get("/set/lotofacil")
+        r=self.client.get("/backtest-temporal")
+        self.assertEqual(r.status_code,200)
+        self.assertIn("Backtest temporal",r.get_data(as_text=True))
+        self.assertIn("Backtest temporal",self.client.get("/menu").get_data(as_text=True))
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        pid=salvar_perfil("lotofacil","Perfil teste",{"tipo":"pares","minimo":0,"maximo":15})
+        form={"_csrf":token,"inicio":"3","fim":"6","janela":"2","dezenas":"15",
+              "jogos":"2","meta":"11","semente":"42","origem":"api","perfil_id":str(pid)}
+        self.assertEqual(self.client.post("/backtest-temporal",data={"inicio":"3"}).status_code,400)
+        r=self.client.post("/backtest-temporal",data={**form,"acao":"executar"})
+        html=r.get_data(as_text=True)
+        self.assertEqual(r.status_code,200)
+        self.assertIn("Comparação dos métodos",html)
+        self.assertIn("Aleatório com perfil",html)
+        self.assertIn("treino 4–5",html)
+        self.assertIn("Resultado da avaliação",html)
+        r=self.client.post("/backtest-temporal",data={**form,"acao":"exportar"})
+        self.assertTrue(r.is_json)
+        self.assertIn("attachment",r.headers["Content-Disposition"])
+        self.assertEqual(r.json["concursos_avaliados"],4)
+        self.assertEqual(r.json["comparacoes_por_metodo"],8)
+        self.assertEqual(r.json["perfil"]["nome"],"Perfil teste")
+        self.assertIn(r.json["assinatura_experimento"],html)
+        r=self.client.post("/backtest-temporal",data={**form,"janela":"600"})
+        self.assertIn("Janela de treino",r.get_data(as_text=True))
+        r=self.client.post("/backtest-temporal",data={**form,"origem":"invalida"})
+        self.assertIn("Selecione uma origem válida",r.get_data(as_text=True))
+        r=self.client.post("/backtest-temporal",data={**form,"janela":"6"})
+        self.assertIn("Nenhum concurso elegível",r.get_data(as_text=True))
+        self.client.get("/set/megasena")
+        self.assertIn("Nenhum resultado disponível",self.client.get("/backtest-temporal").get_data(as_text=True))
+        self.client.get("/set/supersete")
+        self.assertIn("Não disponível",self.client.get("/backtest-temporal").get_data(as_text=True))
+
+
 if __name__ == "__main__":
     unittest.main()
