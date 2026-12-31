@@ -1,0 +1,37 @@
+<h2>Diagnóstico temporal – {{ cfg.nome }}</h2>
+<p>Verifique a sobreposição entre concursos consecutivos sob a hipótese de sorteios uniformes e independentes. As janelas móveis descrevem a uniformidade marginal ao longo do tempo.</p>
+{% include "_estilo_backtest.html" %}
+<form class="bt-form" method="post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <p class="sub">Último concurso local: {{ ultimo or 'nenhum' }}. Até 250 concursos por execução.</p>
+  <div class="bt-fields">
+    {% for k,n,lo,hi in [('inicio','Concurso inicial',1,ultimo or 1),('fim','Concurso final',1,ultimo or 1),('janela','Janela móvel (concursos)',2,100),('replicas','Réplicas Monte Carlo',99,1999),('semente','Semente',0,4294967295)] %}
+    <div><label for="{{ k }}">{{ n }}</label><input id="{{ k }}" name="{{ k }}" type="number" min="{{ lo }}" max="{{ hi }}" value="{{ valores[k] }}" required></div>{% endfor %}
+    <div><label for="origem">Origem</label><select name="origem" id="origem"><option value="api" {% if valores.origem=='api' %}selected{% endif %}>Confirmados pela API</option><option value="todos" {% if valores.origem=='todos' %}selected{% endif %}>Incluir não confirmados</option></select></div>
+  </div>
+  <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar" {% if not ultimo %}disabled{% endif %}>Analisar</button><button class="btn btn-secundario" name="acao" value="exportar" {% if not ultimo %}disabled{% endif %}>Exportar auditoria JSON</button></div>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+{% set r=resultado %}
+<div class="resultado-secao">
+  <h3>Sobreposição consecutiva</h3>
+  <p>{{ r.concursos }} concursos completos elegíveis; {{ r.pares }} pares de sorteios adjacentes. Média teórica: {{ '%.4f'|format(r.esperado) }}.</p>
+  {% if r.pares %}
+  <p>Média observada: {{ '%.4f'|format(r.media) }}.</p>
+  <div class="tabela-wrap"><table class="tabela-dados"><thead><tr><th>Teste</th><th>p Monte Carlo</th><th>p ajustado (Holm)</th></tr></thead><tbody>
+    {% for k,t in r.testes.items() %}<tr><td>{{ 'Desvio da média' if k=='media' else 'Desvio da distribuição' }}</td><td>{{ '%.4f'|format(t.p) }}</td><td>{{ '%.4f'|format(t.p_holm) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <div class="tabela-wrap"><table class="tabela-dados"><thead><tr><th>Dezenas repetidas</th><th>Observado</th><th>Esperado</th></tr></thead><tbody>
+    {% for d in r.distribuicao %}<tr><td>{{ d.acertos }}</td><td>{{ d.observado }}</td><td>{{ '%.3f'|format(d.esperado) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<p>Não há pares adjacentes elegíveis; teste indisponível.</p>{% endif %}
+  <h3>Janelas móveis de uniformidade</h3>
+  <p class="sub">Janelas incompletas são excluídas. p-valores assintóticos, não ajustados entre janelas: exclusivamente exploratórios.</p>
+  <div class="tabela-wrap"><table class="tabela-dados"><thead><tr><th>Intervalo</th><th>Concursos completos</th><th>Qui-quadrado corrigido</th><th>p descritivo</th></tr></thead><tbody>
+    {% for j in r.janelas %}<tr><td>{{ j.inicio }}–{{ j.fim }}</td><td>{{ j.completos }}</td><td>{{ '%.3f'|format(j.uniformidade.qui_quadrado) if j.uniformidade else '—' }}</td><td>{{ '%.4f'|format(j.uniformidade.p_valor) if j.uniformidade and j.uniformidade.p_valor is not none else '—' }}</td></tr>{% else %}<tr><td colspan="4">Intervalo menor do que a janela solicitada.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="bt-hash">Assinatura: {{ r.assinatura }}</p>
+</div>
+{% endif %}
+<p class="sub">Não ignora lacunas nem mistura posições dos sorteios da Dupla-Sena. Não rejeitar a hipótese nula não demonstra independência; rejeitá-la não demonstra capacidade de previsão. Apenas dezenas principais.</p>

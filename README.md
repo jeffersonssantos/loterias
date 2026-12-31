@@ -1,4 +1,4 @@
-# Loterias — versão 1.0.0
+# Loterias — versão 1.1.0
 
 Aplicação Flask para conferência e análise histórica das modalidades da Caixa.
 Os novos resultados vêm exclusivamente da API pública da Caixa e são
@@ -529,3 +529,44 @@ modificam o banco de trabalho nem dependem de chamadas externas.
   premiações oficiais não são obtidos do serviço externo.
 - Os fechamentos iniciais contemplam Lotofácil, Mega-Sena, Quina e Dupla-Sena.
   Outras modalidades exigem regras específicas de bilhete e premiação.
+
+## Laboratório estatístico (1.1.0)
+
+No grupo **Validação estatística**, há três experiências independentes:
+
+- **Probabilidade de matrizes**: distribuição do maior acerto entre bilhetes
+  distintos de igual tamanho. A enumeração exata projeta os sorteios na união
+  dos bilhetes e pondera cada subconjunto por `C(N-U, K-s)`; para um bilhete,
+  utiliza diretamente contagens hipergeométricas. Não multiplica probabilidades
+  individuais como se os bilhetes fossem independentes. Limites: até 100
+  bilhetes, 500 mil cenários projetados, 4 milhões de interseções. O modo
+  automático recorre ao Monte Carlo existente (intervalo de Wilson de 95%)
+  quando a enumeração supera o limite. Para Dupla-Sena, informa também a
+  probabilidade conjunta sob a hipótese explícita de dois sorteios independentes.
+- **Diagnóstico temporal**: compara a sobreposição entre sorteios consecutivos
+  de mesma posição com a distribuição hipergeométrica nula. Usa Monte Carlo
+  (99–1.999 réplicas; p com correção +1) para desvio da média e da distribuição,
+  ajustando os dois p-valores por Holm. Sob o nulo uniforme iid, sobreposições
+  adjacentes de uma cadeia têm lei independente do sorteio compartilhado.
+  Lacunas e concursos incompletos não são atravessados. As janelas móveis
+  (2–100 concursos, passo de meia janela) usam o qui-quadrado marginal já
+  corrigido pela amostragem sem reposição; seus p-valores são exploratórios,
+  não corrigidos entre janelas.
+- **Laboratório de estratégias**: divide até 250 concursos em validação e
+  teste cronológico. Seleciona a estratégia com maior média de acertos por
+  bilhete exclusivamente na validação (empates favorecem aleatório, depois
+  identificador). Congela a seleção antes do teste, mantendo treino móvel
+  anterior ao alvo e igualdade de bilhetes e concursos por método. O intervalo
+  bootstrap de 95% da diferença pareada no teste é exploratório, com blocos
+  não sobrepostos de até cinco concursos contíguos (999 réplicas; mínimo de
+  30 concursos e seis blocos). O tamanho de bloco fixo não garante capturar
+  toda dependência induzida pela janela de treino.
+
+Exportação JSON reproduzível inclui parâmetros, assinaturas e resultados;
+a auditoria de estratégias contém os bilhetes e acertos de ambos os períodos.
+As novas páginas não acessam a rede nem modificam o histórico. Não há novas
+dependências. A análise cobre dezenas principais, não os extras de modalidades
+especiais; Super Sete permanece fora desses modelos. Não rejeitar um teste não
+prova aleatoriedade e resultados retrospectivos não demonstram poder preditivo.
+Fixe o desenho experimental antes de observar o teste. Repetir parâmetros
+até obter um resultado favorável não é comprovação estatística.

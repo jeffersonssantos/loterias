@@ -25,6 +25,7 @@ from motor_backtest import (MODALIDADES_BACKTEST, parametros_backtest, executar_
                             MAX_CONCURSOS as MAX_BT_CONCURSOS, MAX_JANELA as MAX_BT_JANELA,
                             MAX_JOGOS as MAX_BT_JOGOS, MAX_TENTATIVAS as MAX_BT_TENTATIVAS)
 from repositorio_backtest import carregar_registros
+from motor_laboratorio import probabilidade_matriz, diagnostico_temporal, laboratorio_estrategias
 from motor_monte_carlo import (simular_matrizes, simular_backtest, MIN_SORTEIOS, MAX_SORTEIOS,
                                 MAX_BILHETES_MATRIZ, MIN_REPLICAS, MAX_REPLICAS)
 from loterias_core import (
@@ -2059,6 +2060,112 @@ def backtest_temporal():
                                max_jogos=MAX_BT_JOGOS, max_tentativas=MAX_BT_TENTATIVAS,
                                modalidade=mod)
     return render_pagina("Backtest temporal", conteudo, mod, cfg["nome"])
+
+
+@app.route("/probabilidade-matriz", methods=["GET", "POST"])
+def probabilidade_matriz_web():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_BACKTEST:
+        return pagina_nao_disponivel(cfg, "Super Sete exige um modelo por coluna.")
+    valores = {"matriz": "", "meta": _valores_backtest(cfg, 0)["meta"],
+               "modo": "auto", "sorteios": "10000", "semente": "42"}
+    resultado = erro = None
+    try:
+        if request.method == "GET":
+            doc = _matriz_selecionada(mod)
+            if doc:
+                if len(doc["jogos"]) > MAX_BILHETES_MATRIZ:
+                    raise ValueError("Informe até 100 bilhetes.")
+                valores["matriz"] = texto_matriz(doc["jogos"])
+        else:
+            valores.update({k: request.form.get(k,v).strip() for k,v in valores.items()})
+            if len(valores["matriz"]) > 18000:
+                raise ValueError("Limite de tamanho da matriz excedido.")
+            acao = request.form.get("acao","executar")
+            if acao not in ("executar","exportar"):
+                raise ValueError("Operação desconhecida.")
+            jogos = [[int(n) for n in l.split()] for l in valores["matriz"].splitlines() if l.strip()]
+            resultado = probabilidade_matriz(mod,jogos,int(valores["meta"]),valores["modo"],
+                                               int(valores["sorteios"]),int(valores["semente"]))
+            if acao == "exportar":
+                return _download_json(resultado,f"probabilidade-matriz-{mod}.json")
+    except ValueError as exc:
+        erro = str(exc)
+    conteudo = render_template("probabilidade_matriz.html",cfg=cfg,modalidade=mod,
+                               valores=valores,resultado=resultado,erro=erro,matrizes=listar_matrizes(mod))
+    return render_pagina("Probabilidade de matrizes",conteudo,mod,cfg["nome"])
+
+
+@app.route("/diagnostico-temporal", methods=["GET", "POST"])
+def diagnostico_temporal_web():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod = modalidade_atual()
+    cfg = LOTERIAS[mod]
+    if mod not in MODALIDADES_BACKTEST:
+        return pagina_nao_disponivel(cfg, "Super Sete exige um modelo por coluna.")
+    ultimo = ultimo_concurso_no_banco(mod)
+    valores = {"inicio":str(max(1,ultimo-99)), "fim":str(max(1,ultimo)),
+               "janela":"30", "replicas":"999", "semente":"42", "origem":"api"}
+    resultado = erro = None
+    if request.method == "POST":
+        valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
+        try:
+            acao=request.form.get("acao","executar")
+            if acao not in ("executar","exportar") or valores["origem"] not in ("api","todos"):
+                raise ValueError("Operação ou origem inválida.")
+            p=parametros_backtest(mod,int(valores["inicio"]),int(valores["fim"]),1,
+                                  cfg["aposta_min"],1,1,int(valores["semente"]),valores["origem"]=="api")
+            if p.fim>ultimo:
+                raise ValueError("O intervalo termina depois do último concurso local.")
+            resultado=diagnostico_temporal(p,carregar_registros(p),int(valores["janela"]),
+                                           int(valores["replicas"]),int(valores["semente"]))
+            if acao=="exportar":
+                return _download_json(resultado,f"diagnostico-temporal-{mod}.json")
+        except ValueError as exc:
+            erro=str(exc)
+    conteudo=render_template("diagnostico_temporal.html",cfg=cfg,modalidade=mod,
+                             valores=valores,resultado=resultado,erro=erro,ultimo=ultimo)
+    return render_pagina("Diagnóstico temporal",conteudo,mod,cfg["nome"])
+
+
+@app.route("/laboratorio-estrategias", methods=["GET", "POST"])
+def laboratorio_estrategias_web():
+    ok, resp = garantir_modalidade()
+    if not ok:
+        return resp
+    mod=modalidade_atual()
+    cfg=LOTERIAS[mod]
+    if mod not in MODALIDADES_BACKTEST:
+        return pagina_nao_disponivel(cfg,"Super Sete exige um modelo por coluna.")
+    ultimo=ultimo_concurso_no_banco(mod)
+    valores=_valores_backtest(cfg,ultimo,periodo=100,janela=30,jogos=3)
+    valores["corte"]=str(max(1,(int(valores["inicio"])+int(valores["fim"]))//2))
+    resultado=erro=None
+    if request.method=="POST":
+        valores.update({k:request.form.get(k,v).strip() for k,v in valores.items()})
+        try:
+            acao=request.form.get("acao","executar")
+            if acao not in ("executar","exportar"):
+                raise ValueError("Operação desconhecida.")
+            p=_parametros_backtest_web(mod,valores,ultimo)
+            perfil=_perfil_filtro(mod,valores["perfil_id"])
+            resultado=laboratorio_estrategias(p,carregar_registros(p),int(valores["corte"]),
+                                              perfil["filtro"] if perfil else None)
+            if acao=="exportar":
+                return _download_json(resultado,f"laboratorio-estrategias-{mod}.json")
+        except ValueError as exc:
+            erro=str(exc)
+    conteudo=render_template("laboratorio_estrategias.html",cfg=cfg,modalidade=mod,
+                            valores=valores,resultado=resultado,erro=erro,ultimo=ultimo,
+                            perfis=listar_perfis(mod),dupla=mod=="duplasena",
+                            max_janela=MAX_BT_JANELA,max_jogos=MAX_BT_JOGOS)
+    return render_pagina("Laboratório de estratégias",conteudo,mod,cfg["nome"])
 
 
 @app.route("/backtest", methods=["GET", "POST"])
