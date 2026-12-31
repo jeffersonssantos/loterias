@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -96,7 +97,7 @@ class IntegridadeTest(unittest.TestCase):
         self.assertEqual(core.contar_sorteios("duplasena"), 0)
 
     def test_migracao_backup_quarentena_e_idempotencia(self):
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("""CREATE TABLE sorteios(id INTEGER PRIMARY KEY, modalidade TEXT,
                        concurso TEXT, data TEXT, bolas TEXT, rotulo TEXT, extras TEXT,
                        UNIQUE(modalidade, concurso, data, bolas))""")
@@ -116,7 +117,7 @@ class IntegridadeTest(unittest.TestCase):
             self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         backups = list((Path(self.tmp.name) / "backups").glob("*.db"))
         self.assertEqual(len(backups), 1)
-        with sqlite3.connect(backups[0]) as c:
+        with closing(sqlite3.connect(backups[0])) as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM sorteios").fetchone()[0], 5)
 
     def test_excel_duplicatas_invalidos_e_prioridade_api(self):
