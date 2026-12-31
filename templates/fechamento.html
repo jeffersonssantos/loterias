@@ -13,7 +13,9 @@
   .fechamento-campos { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 12px; }
   .fechamento-form .sub { margin: 4px 0; }
 </style>
-<form class="fechamento-form" method="post">
+{% include "_carregar_matriz.html" %}
+{% if aviso_matriz %}<div class="alerta alerta-aviso">{{ aviso_matriz }}</div>{% endif %}
+<form class="fechamento-form" method="post" enctype="multipart/form-data">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div>
     <label for="universo">Universo de dezenas ({{ minimo }} a {{ maximo }})</label>
@@ -54,6 +56,7 @@
     <button class="btn btn-secundario" type="submit" name="acao" value="dimensionar">Dimensionar</button>
     <button class="btn btn-secundario" type="submit" name="acao" value="completo">Desdobrar completo</button>
     <button class="btn" type="submit" name="acao" value="reduzido">Gerar reduzido</button>
+    <button class="btn" type="submit" name="acao" value="otimizar">Otimizar fechamento</button>
   </div>
   {% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
   {% if p %}
@@ -93,9 +96,9 @@
         <ul>{% for motivo, quantidade in resultado.motivos_exclusao.items() %}<li>{{ motivo }}: {{ quantidade }}</li>{% endfor %}</ul>
       </details>
       {% endif %}
-      <label for="matriz_filtrada">Matriz filtrada (a original permanece abaixo)</label>
+      <label for="matriz_filtrada">{{ 'Matriz reduzida' if resultado.metodo == 'reducao_matriz' else 'Matriz filtrada' }} (a original permanece abaixo)</label>
       <textarea id="matriz_filtrada" readonly>{{ resultado.matriz_filtrada }}</textarea>
-      <button class="btn btn-secundario" type="button" onclick="document.getElementById('matriz_filtrada').focus();document.getElementById('matriz_filtrada').select()">Selecionar matriz filtrada</button>
+      <button class="btn btn-secundario" type="button" onclick="document.getElementById('matriz_filtrada').focus();document.getElementById('matriz_filtrada').select()">Selecionar matriz resultante</button>
       {% endif %}
       <div class="stat-grid">
         <div class="stat-card"><div class="stat-valor">{{ resultado.jogos|length }}</div><div class="stat-rotulo">Bilhetes distintos</div></div>
@@ -105,10 +108,26 @@
         <div class="stat-card"><div class="stat-valor">{{ c.pior_melhor_acerto }}</div><div class="stat-rotulo">Menor melhor acerto por cenário</div></div>
         <div class="stat-card"><div class="stat-valor">{{ c.minimo_jogos_com_meta }}</div><div class="stat-rotulo">Menor número de bilhetes com a meta</div></div>
       </div>
-      {% if resultado.otimo_comprovado %}
+      {% if resultado.prova is defined and resultado.prova %}
+        <div class="alerta alerta-sucesso"><strong>Prova:</strong> {{ resultado.prova }} Escopo: {{ resultado.escopo_prova }}.</div>
+      {% elif resultado.otimo_comprovado %}
         <p>Quantidade mínima comprovada pela igualdade com o limite inferior teórico para este universo, condição e tamanho de bilhete.</p>
       {% elif resultado.metodo == "greedy" %}
         <p class="sub">Solução heurística com retirada de redundâncias quando possível. Não foi comprovada a menor quantidade global.</p>
+      {% endif %}
+      {% if resultado.comparacao_algoritmos is defined %}
+        <h3>Comparação das buscas</h3>
+        <div class="tabela-wrap"><table class="tabela-dados">
+          <thead><tr><th>Método/ordem</th><th>Bilhetes</th><th>Cenários cobertos</th></tr></thead>
+          <tbody>{% for x in resultado.comparacao_algoritmos %}<tr><td>{{ x.metodo }}</td><td>{{ x.bilhetes }}</td><td>{{ x.cobertos }}/{{ c.total_cenarios }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+        <p>Busca exata: {{ resultado.busca_motivo }} ({{ resultado.busca_nos }} nós).</p>
+        {% if resultado.inviavel_no_limite %}<div class="alerta alerta-aviso">Cobertura integral comprovadamente inviável com os candidatos e limite de bilhetes informados.</div>{% endif %}
+        {% if not resultado.prova and not resultado.inviavel_no_limite %}<p class="sub">Melhor solução encontrada, sem certificado de mínimo global ou de submatriz mínima.</p>{% endif %}
+        {% if resultado.metodo=="reducao_matriz" %}
+          <p>Bilhetes individualmente redundantes: {{ resultado.redundantes_iniciais }}. Cota inferior da submatriz: {{ resultado.limite_inferior_submatriz }}.</p>
+          <p class="sub">Preservado o conjunto exato dos cenários que atingia a meta e multiplicidade. Acertos máximos e multiplicidades acima da meta podem mudar. Nenhum bilhete novo foi criado.</p>
+        {% endif %}
       {% endif %}
       <div class="tabela-wrap">
         <table class="tabela-dados">
@@ -129,8 +148,11 @@
     <div class="botoes-preenchimento">
       <button class="btn btn-secundario" type="submit" name="acao" value="verificar">Verificar matriz</button>
       <button class="btn" type="submit" name="acao" value="filtrar">Filtrar matriz</button>
+      <button class="btn" type="submit" name="acao" value="reduzir_matriz">Eliminar redundâncias (preservar cobertura)</button>
       <button class="btn btn-secundario" type="button" onclick="document.getElementById('matriz').focus(); document.getElementById('matriz').select()">Selecionar texto</button>
     </div>
     <p class="sub">Limites locais: {{ max_jogos }} bilhetes, {{ max_cenarios }} cenários e {{ max_intersecoes }} interseções por verificação/busca. Um problema grande pode ser dimensionado sem ser executado.</p>
   </div>
 </form>
+
+{% include "_salvar_matriz.html" %}

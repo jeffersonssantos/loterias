@@ -92,6 +92,18 @@ def _criar_tabelas(conn):
         )
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS matrizes_salvas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            modalidade TEXT NOT NULL, nome TEXT NOT NULL COLLATE NOCASE,
+            jogos TEXT NOT NULL, contexto TEXT,
+            quantidade INTEGER NOT NULL CHECK(quantidade BETWEEN 1 AND 1000),
+            dezenas INTEGER NOT NULL CHECK(dezenas>0),
+            atualizado_em TEXT NOT NULL,
+            UNIQUE(modalidade,nome)
+        )
+    """)
+
 
 def _agora():
     return datetime.now(timezone.utc).isoformat()

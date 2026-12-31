@@ -123,7 +123,7 @@ uma matriz integral atingir essa cota inferior. Limites de execução local:
 interseções por verificação/busca e 6 milhões de avaliações greedy. Os
 limites são rejeitados ou sinalizados como busca parcial; não se confunde
 uma estimativa com cobertura exata. As matrizes podem ser copiadas do campo
-de texto; perfis de filtros podem ser salvos, mas as matrizes em si ainda não são persistidas.
+de texto ou salvas no gerenciador de matrizes; perfis de filtros também podem ser salvos.
 
 ## Editor de filtros (fase 6)
 
@@ -253,7 +253,7 @@ de sorteios com pelo menos um bilhete na meta são descritas separadamente.
 A expectativa para um bilhete sob o modelo uniforme sem reposição é
 calculada pela distribuição hipergeométrica. A quantidade de bilhetes
 por sorteio não é usada para supor independência entre eles. Não são
-calculados custos, premiações efetivas, p-valores ou intervalos de confiança
+calculados custos ou premiações efetivas neste backtest, nem p-valores ou intervalos de confiança
 na avaliação descritiva. Para testar a hipótese uniforme use o Monte Carlo
 temporal (fase 8). Diferenças observadas não demonstram
 vantagem; testes sobre parâmetros escolhidos após observar o histórico
@@ -367,6 +367,82 @@ contrastes observados, mas não armazena todas as histórias sintéticas.
 Nenhuma delas modifica a base SQLite. Use a mesma versão, ambiente,
 histórico e configuração para reproduzir a simulação.
 
+## Otimização de fechamentos (Fase 9)
+
+A ação **Otimizar fechamento** compara três ordens determinísticas de busca
+gulosa (lexicográfica, invertida e embaralhada com semente 42). Escolhe maior
+cobertura e, em empate, menos bilhetes. Remove redundâncias e tenta uma busca
+combinatória exata limitada. O perfil restringe os candidatos, não os cenários.
+
+A busca exata está limitada a 64 candidatos, 1.200 cenários e 100.000 nós.
+Os limites gerais de candidatos, bilhetes, cenários e interseções continuam
+válidos. Só há prova de mínimo se a cota inferior foi atingida ou se todas
+as cardinalidades menores foram esgotadas. Com perfil ativo, a prova vale
+somente para os candidatos aprovados. A cobertura é verificada por enumeração
+independente, mesmo que a busca seja heurística.
+
+**Eliminar redundâncias** preserva exatamente os cenários que atingiam a meta
+e multiplicidade, inclusive numa matriz parcial. A distribuição de acertos
+máximos e multiplicidades acima da meta pode mudar. Não são criados bilhetes
+novos. Uma eventual prova de mínimo é restrita à submatriz de entrada, que
+permanece disponível para comparação. Cobertura condicional não garante
+ocorrência da condição, prêmio ou retorno.
+
+## Custos e premiações por cenário (Fase 10)
+
+Disponível para Lotofácil, Mega-Sena, Quina e Dupla-Sena, sem histórico.
+Cole ou carregue uma matriz. Informe o preço positivo por subaposta simples
+em reais (sem separador de milhar), e quantidade de concursos para calcular
+o custo total do período.
+
+Cada bilhete de k dezenas é decomposto em C(k,K) subapostas de K dezenas,
+com K igual à quantidade sorteada. O modelo de custo pressupõe preço linear.
+Subapostas repetidas contam no custo e multiplicidade, mas apenas uma vez
+na união de acertos máximos. Esta união é enumerada até 100.000 subapostas;
+acima disso é omitida, sem aproximação por independência.
+
+Opcionalmente selecione um concurso completo local ou informe as dezenas
+manualmente. As multiplicidades são calculadas por C(x,a) × C(k−x,K−a),
+em que x é o total de dezenas em comum e a a faixa de acertos. Dupla-Sena
+tem custo por concurso e apuração separada dos dois sorteios. A probabilidade
+máxima por concurso usa o modelo de dois sorteios independentes.
+
+Valores monetários por faixa são cenários informados pelo usuário: em branco
+significa desconhecido, e zero é valor explícito. Apenas com todas as faixas
+preenchidas o bruto e saldo são calculados. A expectativa por concurso usa
+a distribuição hipergeométrica e linearidade da esperança: não representa
+a frequência de ganhar algum prêmio. Relatório JSON inclui parâmetros,
+contagens e, se houver resultado, a apuração por bilhete e origem do resultado.
+
+Não se consultam preços, rateios ou premiações oficiais. O modelo não representa
+conferência oficial, previsão ou promessa de retorno e é restrito a quatro
+modalidades; outras exigem modelagem própria.
+
+## Gerenciamento de matrizes (Fase 11)
+
+O menu **Matrizes salvas** permite salvar, editar, excluir, importar e
+exportar até 100 matrizes por modalidade, de até 1.000 bilhetes distintos
+de tamanho uniforme. Oito modalidades armazenam apenas dezenas principais,
+sem escolhas extras. Super Sete requer outro modelo por coluna.
+
+- Geradores e fechamentos oferecem **Salvar matriz** no resultado.
+- O contexto opcional de fechamento guarda universo, tamanho, condição,
+  meta e multiplicidade. Ao reabrir, recalcule a cobertura; não há
+  certificado persistido.
+- Exportação TXT contém as dezenas, uma linha por bilhete; JSON
+  versionado preserva também nome, modalidade e contexto. Importação
+  UTF-8 valida versão, modalidade, tipos, duplicatas, faixa e contexto.
+- Reutilize nas telas de Fechamentos, Custos e Monte Carlo conforme as
+  modalidades e limites de cada motor. Monte Carlo aceita até 100
+  bilhetes por matriz, permitindo carregar A e B para comparação.
+- A tabela SQLite `matrizes_salvas` é criada automaticamente. Nenhum sorteio
+  existente é removido ou substituído. Os jogos salvos não são apostas
+  registradas.
+
+As operações são transacionais, parametrizadas e restritas à modalidade.
+Os formulários mantêm a proteção CSRF; o limite global de requisição
+passa a 256 KiB, além dos limites específicos de cada ferramenta.
+
 ## Segurança e configuração
 
 - `LOTERIAS_SECRET_KEY`: opcional para uso local; configure uma chave aleatória
@@ -392,15 +468,16 @@ modificam o banco de trabalho nem dependem de chamadas externas.
   Caixa, que não oferece contrato estável. Na validação realizada pelo
   mantenedor, oito modalidades responderam, mas a Super Sete retornou HTTP
   500. Não são inventados resultados nem usados provedores não verificados.
-- A conferência de apostas múltiplas ainda não calcula multiplicidade de
-  prêmios, e Time do Coração, Mês da Sorte e geradores completos de modalidades
+- A conferência tradicional não calcula multiplicidade de prêmios; o modelo
+  separado de custos calcula subapostas nas quatro modalidades suportadas.
+  Time do Coração, Mês da Sorte e geradores completos de modalidades
   especiais ainda não estão implementados.
 - O qui-quadrado ajustado é assintótico e avalia apenas uniformidade marginal.
   A razão observado/esperado de pares usa a referência uniforme sem reposição.
   Ambos são exploratórios e dependem da qualidade e cobertura do histórico.
 - Backtest e Monte Carlo dependem da cobertura e da qualidade do histórico
   quando avaliam estratégias temporais. O teste Monte Carlo é exploratório
-  se o protocolo foi escolhido a posteriori. Custos e prêmios efetivos
-  continuam em etapas posteriores.
+  se o protocolo foi escolhido a posteriori. O modelo de custos usa valores hipotéticos; preços e
+  premiações oficiais não são obtidos do serviço externo.
 - Os fechamentos iniciais contemplam Lotofácil, Mega-Sena, Quina e Dupla-Sena.
   Outras modalidades exigem regras específicas de bilhete e premiação.

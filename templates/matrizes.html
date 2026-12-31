@@ -1,0 +1,56 @@
+<h2>Matrizes salvas – {{ cfg.nome }}</h2>
+<p class="sub">Crie, importe, edite e reutilize até 100 matrizes por modalidade. São armazenadas as dezenas principais e o contexto opcional de fechamento, não apostas realizadas.</p>
+{% include "_estilo_backtest.html" %}
+<style>.matriz-edicao{width:100%;min-height:170px;background:var(--card-bg);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:10px;font:inherit}</style>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+<div class="tabela-wrap bt-scroll">
+  <table class="tabela-dados">
+    <thead><tr><th>Nome</th><th>Bilhetes</th><th>Dezenas</th><th>Operações</th></tr></thead>
+    <tbody>
+    {% for m in matrizes %}
+      <tr><td><a href="{{ url_for('matrizes',matriz_id=m.id) }}">{{ m.nome }}</a></td><td>{{ m.quantidade }}</td><td>{{ m.dezenas }}</td>
+      <td><a href="{{ url_for('matrizes',matriz_id=m.id) }}">Editar</a>
+      · <a href="{{ url_for('exportar_matriz',matriz_id=m.id,formato='json') }}">JSON</a>
+      · <a href="{{ url_for('exportar_matriz',matriz_id=m.id,formato='txt') }}">TXT</a>
+      {% if suporta_fechamento %} · <a href="{{ url_for('fechamento',matriz_id=m.id) }}">Fechamento</a>{% endif %}
+      {% if suporta_custos %} · <a href="{{ url_for('custos',matriz_id=m.id) }}">Custos</a>{% endif %}
+      {% if m.quantidade<=100 %} · <a href="{{ url_for('monte_carlo',matriz_id=m.id) }}">Monte Carlo</a>{% endif %}
+      </td></tr>
+    {% else %}<tr><td colspan="4">Nenhuma matriz salva nesta modalidade.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="resultado-secao">
+  <h3>{{ 'Editar matriz' if valores.matriz_id else 'Nova matriz' }}</h3>
+  {% if valores.matriz_id %}<p><a href="{{ url_for('matrizes') }}">Criar outra matriz</a></p>{% endif %}
+  <form method="post" class="bt-form" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="matriz_id" value="{{ valores.matriz_id }}">
+    <label for="nome">Nome</label><input id="nome" name="nome" maxlength="80" required value="{{ valores.nome }}">
+    <label for="matriz">Bilhetes (um por linha, dezenas separadas por espaço)</label>
+    <textarea class="matriz-edicao" id="matriz" name="matriz" maxlength="{{ max_texto }}" required>{{ valores.matriz }}</textarea>
+    <details {% if valores.contexto %}open{% endif %}>
+      <summary>Contexto opcional de fechamento (JSON)</summary>
+      <p class="sub">O fechamento salvo inclui universo, tamanho, condição, meta e multiplicidade. Apagar o contexto mantém apenas os bilhetes. A cobertura é recalculada sob demanda.</p>
+      <textarea class="matriz-edicao" name="contexto" maxlength="2000">{{ valores.contexto }}</textarea>
+    </details>
+    <div class="botoes-preenchimento">
+      <button type="submit" name="acao" value="salvar" class="btn">{{ 'Atualizar matriz' if valores.matriz_id else 'Salvar matriz' }}</button>
+      {% if valores.matriz_id %}<button type="submit" name="acao" value="salvar_novo" class="btn btn-secundario">Salvar como nova</button>{% endif %}
+    </div>
+  </form>
+  {% if valores.matriz_id %}
+  <form method="post" onsubmit="return confirm('Excluir a matriz selecionada?')">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="matriz_id" value="{{ valores.matriz_id }}">
+    <button type="submit" name="acao" value="excluir" class="btn btn-secundario">Excluir matriz</button>
+  </form>{% endif %}
+</div>
+<div class="resultado-secao">
+  <h3>Importar matriz (TXT ou JSON)</h3>
+  <form method="post" enctype="multipart/form-data" class="bt-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label for="nome_importacao">Nome (obrigatório para TXT; opcional para JSON)</label><input type="text" id="nome_importacao" name="nome" maxlength="80">
+    <label for="arquivo">Arquivo UTF-8</label><input type="file" name="arquivo" id="arquivo" accept=".txt,.json,text/plain,application/json">
+    <label for="importacao">Ou cole o conteúdo</label><textarea class="matriz-edicao" name="importacao" id="importacao" maxlength="{{ max_texto }}"></textarea>
+    <button type="submit" name="acao" value="importar" class="btn">Importar como nova matriz</button>
+  </form>
+</div>

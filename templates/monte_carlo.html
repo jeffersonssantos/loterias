@@ -15,6 +15,15 @@
   .mc-barra{height:7px;border-radius:6px;background:var(--border);overflow:hidden;min-width:80px;margin-top:4px}
   .mc-barra span{display:block;background:var(--primary);height:100%}
 </style>
+{% if matrizes %}
+<form method="get" class="bt-form">
+  <div class="bt-fields">
+    <div><label for="matriz_id">Matriz A salva</label><select id="matriz_id" name="matriz_id"><option value="">Selecionar</option>{% for m in matrizes if m.quantidade<=max_bilhetes %}<option value="{{ m.id }}">{{ m.nome }} ({{ m.quantidade }})</option>{% endfor %}</select></div>
+    <div><label for="matriz_b_id">Matriz B salva (opcional)</label><select id="matriz_b_id" name="matriz_b_id"><option value="">Selecionar</option>{% for m in matrizes if m.quantidade<=max_bilhetes %}<option value="{{ m.id }}">{{ m.nome }} ({{ m.quantidade }})</option>{% endfor %}</select></div>
+  </div><button class="btn btn-secundario" type="submit">Carregar matrizes</button>
+</form>
+{% endif %}
+<p><a href="{{ url_for('matrizes') }}">Gerenciar matrizes salvas</a></p>
 <form method="post" class="bt-form">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="bt-fields">

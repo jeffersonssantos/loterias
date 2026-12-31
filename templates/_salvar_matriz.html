@@ -1,0 +1,10 @@
+{% if matriz_salvar %}
+<form method="post" action="{{ url_for('matrizes') }}" class="resultado-secao" enctype="multipart/form-data">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <textarea name="matriz" hidden>{{ matriz_salvar }}</textarea>
+  {% if contexto_salvar %}<input type="hidden" name="contexto" value="{{ contexto_salvar|tojson|forceescape }}">{% endif %}
+  <label for="nome_matriz">Nome para salvar a matriz resultante</label>
+  <input id="nome_matriz" name="nome" maxlength="80" required placeholder="Ex.: Fechamento revisado">
+  <button type="submit" class="btn btn-secundario" name="acao" value="salvar_novo">Salvar matriz</button>
+</form>
+{% endif %}

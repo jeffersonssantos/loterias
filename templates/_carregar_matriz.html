@@ -1,0 +1,10 @@
+{% if matrizes %}
+<form method="get" class="botoes-preenchimento">
+  <label for="matriz_id_carregar">Matriz salva</label>
+  <select name="matriz_id" id="matriz_id_carregar">
+    <option value="">Selecionar</option>{% for m in matrizes %}<option value="{{ m.id }}">{{ m.nome }} ({{ m.quantidade }} bilhetes)</option>{% endfor %}
+  </select>
+  <button type="submit" class="btn btn-secundario">Carregar matriz</button>
+  <a href="{{ url_for('matrizes') }}">Gerenciar</a>
+</form>
+{% else %}<p><a href="{{ url_for('matrizes') }}">Gerenciar matrizes salvas</a></p>{% endif %}

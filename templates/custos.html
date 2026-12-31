@@ -1,0 +1,70 @@
+<h2>Custos e premiações por cenário – {{ cfg.nome }}</h2>
+<p class="sub">Decomposição matemática em subapostas simples. Informe seus próprios valores monetários; o sistema não consulta preços ou rateios oficiais nem confirma apostas.</p>
+<div class="alerta alerta-info">O custo assume preço linear por subaposta simples. Os valores por faixa são constantes hipotéticas. Subapostas repetidas contam no custo e nas multiplicidades, mas não aumentam a união de combinações máximas distintas. {% if modalidade=='duplasena' %}O preço é por concurso (dois sorteios); os valores de cada sorteio são separados.{% endif %}</div>
+{% include "_estilo_backtest.html" %}
+{% include "_carregar_matriz.html" %}
+<style>.custos-matriz{width:100%;min-height:170px;background:var(--card-bg);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:10px;font:inherit}</style>
+<form method="post" class="bt-form" enctype="multipart/form-data">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <label for="matriz">Matriz (um bilhete por linha)</label><textarea class="custos-matriz" id="matriz" name="matriz" maxlength="{{ max_texto }}" required>{{ valores.matriz }}</textarea>
+  <div class="bt-fields">
+    <div><label for="preco">Preço por subaposta simples (R$)</label><input type="text" id="preco" name="preco" inputmode="decimal" maxlength="13" required value="{{ valores.preco }}"></div>
+    <div><label for="concursos">Concursos (somente custo do período)</label><input type="number" id="concursos" name="concursos" min="1" max="1000" required value="{{ valores.concursos }}"></div>
+  </div>
+  <h3>Resultado de referência (opcional)</h3>
+  <p class="sub">Use um concurso completo salvo no SQLite ou digite os resultados manualmente. Sem resultado, o relatório mostra expectativas matemáticas.</p>
+  <div class="bt-fields">
+    <div><label for="concurso">Concurso local</label><input type="number" id="concurso" name="concurso" min="1" value="{{ valores.concurso }}"></div>
+    {% for s in sorteios %}<div><label for="resultado_{{ s }}">Dezenas sorteio {{ s }}</label><input id="resultado_{{ s }}" name="resultado_{{ s }}" value="{{ valores['resultado_'~s] }}" placeholder="Dezenas separadas por espaço"></div>{% endfor %}
+  </div>
+  <h3>Valores hipotéticos por faixa (R$ por subaposta)</h3>
+  <p class="sub">Em branco significa desconhecido; zero é um valor explícito. Bruto e saldo só são calculados quando todas as faixas foram informadas.</p>
+  {% for s in sorteios %}
+    <fieldset><legend>Sorteio {{ s }}</legend>
+    <div class="bt-fields">{% for a in faixas %}<div><label for="premio_{{ s }}_{{ a }}">{{ a }} acertos</label><input type="text" id="premio_{{ s }}_{{ a }}" name="premio_{{ s }}_{{ a }}" inputmode="decimal" maxlength="13" value="{{ valores['premio_'~s~'_'~a] }}"></div>{% endfor %}</div></fieldset>
+  {% endfor %}
+  <div class="botoes-preenchimento"><button class="btn" name="acao" value="executar">Calcular cenário</button><button class="btn btn-secundario" name="acao" value="exportar">Exportar JSON</button></div>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+{% set r=resultado %}
+<div class="resultado-secao">
+  <h3>Dimensionamento e custo</h3>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-valor">{{ r.bilhetes }}</div><div class="stat-rotulo">Bilhetes de {{ r.dezenas }} dezenas</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.unidades }}</div><div class="stat-rotulo">Subapostas (incluindo repetições)</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ brl(r.custo_centavos) }}</div><div class="stat-rotulo">Custo modelado por concurso</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ brl(r.custo_periodo_centavos) }}</div><div class="stat-rotulo">Custo de {{ r.concursos }} concursos</div></div>
+  </div>
+  <p>Subapostas por bilhete: {{ r.unidades_por_bilhete }}.</p>
+  {% if r.unicas is not none %}
+    <p>Subapostas distintas: {{ r.unicas }} · repetições: {{ r.repetidas }}. Probabilidade teórica da união de acerto máximo por sorteio: <strong>{{ '%.9g'|format(100*r.probabilidade_maxima.por_sorteio) }}%</strong>{% if modalidade=='duplasena' %}; por concurso de dois sorteios independentes: {{ '%.9g'|format(100*r.probabilidade_maxima.por_concurso) }}%{% endif %}.</p>
+  {% else %}<p class="sub">União de acerto máximo não calculada: expansão acima de 100.000 subapostas. A probabilidade não é aproximada supondo independência.</p>{% endif %}
+  <p class="sub">Para estimar a chance de pelo menos um bilhete atingir outras metas, utilize Monte Carlo. A cobertura condicional é uma análise separada.</p>
+  <h3>Expectativa sob sorteios uniformes</h3>
+  {% for s in r.expectativas %}
+  <div class="tabela-wrap bt-scroll"><table class="tabela-dados">
+    <caption>Sorteio {{ s.sorteio }} (por concurso)</caption>
+    <thead><tr><th>Faixa</th><th>Probabilidade por subaposta</th><th>Quantidade esperada</th><th>Valor unitário informado</th><th>Valor esperado</th></tr></thead>
+    <tbody>{% for a in s.faixas %}<tr><td>{{ a.acertos }}</td><td>{{ '%.9g'|format(100*a.probabilidade_por_subaposta) }}%</td><td>{{ '%.6g'|format(a.quantidade_esperada) }}</td><td>{{ brl(a.premio_centavos) }}</td><td>{{ brl(a.valor_esperado_centavos) }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% endfor %}
+  {% if r.premios_completos %}
+  <div class="stat-grid"><div class="stat-card"><div class="stat-valor">{{ brl(r.bruto_esperado_centavos) }}</div><div class="stat-rotulo">Bruto esperado no modelo</div></div><div class="stat-card"><div class="stat-valor">{{ brl(r.saldo_esperado_centavos) }}</div><div class="stat-rotulo">Saldo esperado modelado por concurso</div></div></div>
+  {% else %}<p class="sub">Bruto e saldo não calculados: há valores por faixa não informados.</p>{% endif %}
+  {% if r.apuracao %}
+  <h3>Apuração do resultado informado</h3>
+  {% if r.fonte_resultados.concurso %}<p>Concurso local {{ r.fonte_resultados.concurso }} · origem: {{ r.fonte_resultados.origens|join(' / ') }}</p>{% else %}<p>Resultados manuais.</p>{% endif %}
+  {% for s in r.apuracao %}
+    <p><strong>Sorteio {{ s.sorteio }}:</strong> {{ s.resultado|join(' ') }}</p>
+    <div class="tabela-wrap bt-scroll"><table class="tabela-dados"><thead><tr><th>Faixa</th><th>Subapostas com acertos</th><th>Valor modelado</th></tr></thead>
+      <tbody>{% for a in s.faixas %}<tr><td>{{ a.acertos }}</td><td>{{ a.subapostas }}</td><td>{{ brl(a.valor_centavos) }}</td></tr>{% endfor %}</tbody></table></div>
+    <details class="bt-audit"><summary>Multiplicidade por bilhete (até 50 na tela; JSON completo)</summary>
+      <div class="tabela-wrap bt-scroll"><table class="tabela-dados"><thead><tr><th>Bilhete</th><th>Acertos totais</th>{% for a in faixas %}<th>{{ a }} acertos</th>{% endfor %}</tr></thead>
+      <tbody>{% for j in s.detalhes[:50] %}<tr><td>{{ j.jogo|join(' ') }}</td><td>{{ j.acertos }}</td>{% for a in faixas %}<td>{{ j.faixas[a] }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+    </details>
+  {% endfor %}
+  {% if r.premios_completos %}<p><strong>Bruto modelado:</strong> {{ brl(r.bruto_apurado_centavos) }} · <strong>Saldo modelado (um concurso):</strong> {{ brl(r.saldo_apurado_centavos) }}.</p>{% endif %}
+  {% endif %}
+  <div class="alerta alerta-info">Os valores monetários não são tarifas oficiais, rateios efetivos ou promessa de retorno. Expectativas não representam a frequência de ganhar pelo menos uma faixa.</div>
+</div>
+{% endif %}
