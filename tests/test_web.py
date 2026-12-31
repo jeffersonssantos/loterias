@@ -231,5 +231,68 @@ class WebTest(unittest.TestCase):
         self.assertIn("Não disponível",self.client.get("/backtest-temporal").get_data(as_text=True))
 
 
+    def test_monte_carlo_matrizes_sem_historico_csrf_e_json(self):
+        self.client.get("/set/megasena")
+        r=self.client.get("/monte-carlo")
+        self.assertEqual(r.status_code,200)
+        self.assertIn("Simular matrizes",r.get_data(as_text=True))
+        self.assertIn("Monte Carlo",self.client.get("/menu").get_data(as_text=True))
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        form={"_csrf":token,"matriz_a":"1 2 3 4 5 6","matriz_b":"1 2 3 4 5 6",
+              "sorteios":"1000","meta":"4","semente":"42"}
+        self.assertEqual(self.client.post("/monte-carlo",data={"acao":"executar"}).status_code,400)
+        r=self.client.post("/monte-carlo",data={**form,"acao":"executar"})
+        html=r.get_data(as_text=True)
+        self.assertIn("Probabilidade estimada da meta",html)
+        self.assertIn("Wilson",html)
+        self.assertIn("Diferença estimada A",html)
+        r=self.client.post("/monte-carlo",data={**form,"acao":"exportar"})
+        self.assertTrue(r.is_json)
+        self.assertEqual(r.json["comparacao"]["diferenca_a_b"],0)
+        self.assertIn(r.json["assinatura"],html)
+        self.assertIn("attachment",r.headers["Content-Disposition"])
+        r=self.client.post("/monte-carlo",data={**form,"matriz_a":"1 1 2 3 4 5"})
+        self.assertIn("Bilhete inválido",r.get_data(as_text=True))
+        self.client.get("/set/supersete")
+        self.assertIn("Não disponível",self.client.get("/monte-carlo").get_data(as_text=True))
+
+    def test_monte_carlo_temporal_csrf_link_perfil_e_json(self):
+        from repositorio_filtros import salvar_perfil
+        for c in range(2,7):
+            core._gravar_concurso_api("lotofacil",{"concurso":str(c),"data":f"{c:02d}/01/2026","bolas":list(range(c,c+15))},c)
+        self.client.get("/set/lotofacil")
+        pid=salvar_perfil("lotofacil","Teste MC",{"tipo":"pares","minimo":0,"maximo":15})
+        r=self.client.get(f"/monte-carlo-temporal?inicio=3&fim=6&janela=2&perfil_id={pid}")
+        self.assertEqual(r.status_code,200)
+        self.assertIn('id="inicio" name="inicio" type="number" min="1" max="6" value="3"',r.get_data(as_text=True))
+        self.assertIn("Teste MC",r.get_data(as_text=True))
+        with self.client.session_transaction() as sess:
+            token=sess["_csrf"]
+        form={"_csrf":token,"inicio":"3","fim":"6","janela":"2","dezenas":"15","jogos":"1","meta":"11",
+              "semente":"42","origem":"api","perfil_id":str(pid),"replicas":"99","semente_mc":"19"}
+        self.assertEqual(self.client.post("/monte-carlo-temporal",data={"acao":"executar"}).status_code,400)
+        r=self.client.post("/monte-carlo-temporal",data={**form,"acao":"executar"})
+        html=r.get_data(as_text=True)
+        self.assertIn("Contrastes pareados",html)
+        self.assertIn("Bonferroni",html)
+        self.assertIn("Aleatório com perfil",html)
+        r=self.client.post("/monte-carlo-temporal",data={**form,"acao":"exportar"})
+        self.assertTrue(r.is_json)
+        self.assertEqual(r.json["replicas"],99)
+        self.assertEqual(r.json["nome_perfil"],"Teste MC")
+        self.assertEqual(r.json["concursos_observados_avaliados"],4)
+        self.assertIn(r.json["assinatura_simulacao"],html)
+        self.assertIn("attachment",r.headers["Content-Disposition"])
+        r=self.client.post("/monte-carlo-temporal",data={**form,"replicas":"98"})
+        self.assertIn("Réplicas: informe inteiro",r.get_data(as_text=True))
+        r=self.client.post("/monte-carlo-temporal",data={**form,"janela":"100"})
+        self.assertIn("Nenhum concurso",r.get_data(as_text=True))
+        r=self.client.post("/backtest-temporal",data={**form,"acao":"executar"})
+        self.assertIn("Simular esta configuração",r.get_data(as_text=True))
+        self.client.get("/set/supersete")
+        self.assertIn("Não disponível",self.client.get("/monte-carlo-temporal").get_data(as_text=True))
+
+
 if __name__ == "__main__":
     unittest.main()

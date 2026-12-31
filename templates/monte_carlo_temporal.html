@@ -1,0 +1,85 @@
+<h2>Monte Carlo temporal – {{ cfg.nome }}</h2>
+<p class="sub">Teste se diferenças observadas entre estratégias são compatíveis com sorteios uniformes e independentes. Cada réplica recria a história durante o período de teste e reexecuta o motor walk-forward.</p>
+<p><a href="{{ url_for('monte_carlo') }}">Simulação de matrizes fixas</a> · <a href="{{ url_for('backtest_temporal') }}">Backtest temporal descritivo</a></p>
+<div class="alerta alerta-info">O treino anterior ao início é mantido; concursos do período testado são ressorteados. Cada método é treinado novamente dentro de cada história sintética, mantendo as mesmas lacunas, origens, sementes dos geradores e regras. {% if dupla %}Na Dupla-Sena, os dois sorteios são simulados independentemente e avaliados com os mesmos bilhetes por concurso.{% endif %} {% if modalidade in ('maismilionaria','timemania','diadesorte') %}Somente as dezenas principais são avaliadas.{% endif %}</div>
+{% include "_estilo_backtest.html" %}
+{% if not ultimo %}<div class="alerta alerta-aviso">Nenhum resultado disponível no banco local. Sincronize esta modalidade pela API.</div>{% endif %}
+<form method="post" class="bt-form">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <p class="sub">Último concurso local: {{ ultimo or 'nenhum' }}. Escolha o período, o treino e os parâmetros antes de observar os resultados para uma interpretação confirmatória.</p>
+  {% include "_campos_backtest.html" %}
+  <div class="bt-fields">
+    <div><label for="replicas">Histórias simuladas (réplicas)</label><input type="number" id="replicas" name="replicas" min="{{ min_replicas }}" max="{{ max_replicas }}" required value="{{ valores.replicas }}"></div>
+    <div><label for="semente_mc">Semente Monte Carlo</label><input type="number" id="semente_mc" name="semente_mc" min="0" max="4294967295" required value="{{ valores.semente_mc }}"></div>
+  </div>
+  <p class="sub">Com perfil, a referência aleatória filtrada é comparada à aleatória sem filtro, e as três estratégias ponderadas são comparadas à aleatória filtrada. Repetidas usa apenas o concurso anterior de cada história. <a href="{{ url_for('editor_filtros') }}">Editar perfis</a>.</p>
+  <div class="botoes-preenchimento">
+    <button class="btn" name="acao" value="executar" {% if not ultimo %}disabled{% endif %}>Executar teste Monte Carlo</button>
+    <button class="btn btn-secundario" name="acao" value="exportar" {% if not ultimo %}disabled{% endif %}>Exportar JSON</button>
+  </div>
+  <p class="sub">Pode exigir alguns segundos. Se exceder o orçamento de execução, reduza réplicas, período, janela, jogos ou restrições do perfil. Não são calculados p-valores a partir de réplicas parciais. A exportação reexecuta a configuração.</p>
+</form>
+{% if erro %}<div class="alerta alerta-erro" role="alert">{{ erro }}</div>{% endif %}
+{% if resultado %}
+{% set r=resultado %}
+<div class="resultado-secao">
+  <h3>Teste sob hipótese uniforme{% if nome_perfil %} · {{ nome_perfil }}{% endif %}</h3>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-valor">{{ r.replicas }}</div><div class="stat-rotulo">Histórias sintéticas independentes</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.sorteios_sinteticos }}</div><div class="stat-rotulo">Resultados sintéticos no recorte</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.concursos_observados_avaliados }}/{{ r.oportunidades }}</div><div class="stat-rotulo">Concursos observados avaliados / elegíveis</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ '%.6f'|format(r.resolucao_p) }}</div><div class="stat-rotulo">Resolução do p-valor bruto</div></div>
+  </div>
+  <p>A estatística é a diferença de acertos por bilhete × sorteio elegível. Concursos que não completam os portfólios por falha de geração ou orçamento contribuem zero para a diferença; o denominador é fixo nas {{ r.replicas }} réplicas e no histórico real. Positivo indica mais acertos do método naquele experimento, não vantagem garantida.</p>
+  <h3>Contrastes pareados · média de acertos</h3>
+  <div class="tabela-wrap bt-scroll">
+    <table class="tabela-dados">
+      <thead><tr><th>Método − referência</th><th>Diferença observada</th><th>Média sob H₀</th><th>Desvio-padrão sob H₀</th><th>Faixa nula central de 95%</th><th>p bruto bilateral</th><th>p ajustado (Bonferroni)</th></tr></thead>
+      <tbody>{% for x in r.contrastes %}
+        <tr><td>{{ x.nome }} − {{ x.nome_referencia }}</td><td>{{ '%+.5f'|format(x.observado) }}</td><td>{{ '%+.5f'|format(x.media_nula) }}</td><td>{{ '%.5f'|format(x.desvio_nulo) }}</td><td>{{ '%.5f'|format(x.percentis95[0]) }} a {{ '%.5f'|format(x.percentis95[1]) }}</td><td>{{ '%.6f'|format(x.p_bruto) }}</td><td>{{ '%.6f'|format(x.p_bonferroni) }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  <h3>Contrastes pareados · meta de {{ r.parametros_backtest.meta }} acertos</h3>
+  <p class="sub">Diferença em pontos percentuais da frequência de sorteios em que pelo menos um bilhete alcança a meta, por oportunidade estrutural. Não se supõe independência entre bilhetes.</p>
+  <div class="tabela-wrap bt-scroll">
+    <table class="tabela-dados">
+      <thead><tr><th>Método − referência</th><th>Diferença observada (p.p.)</th><th>Média sob H₀ (p.p.)</th><th>Desvio-padrão (p.p.)</th><th>Faixa nula central de 95% (p.p.)</th><th>p bruto bilateral</th><th>p ajustado (Bonferroni)</th></tr></thead>
+      <tbody>{% for x in r.contrastes_meta %}
+        <tr><td>{{ x.nome }} − {{ x.nome_referencia }}</td><td>{{ '%+.4f'|format(100*x.observado) }}</td><td>{{ '%+.4f'|format(100*x.media_nula) }}</td><td>{{ '%.4f'|format(100*x.desvio_nulo) }}</td><td>{{ '%.4f'|format(100*x.percentis95[0]) }} a {{ '%.4f'|format(100*x.percentis95[1]) }}</td><td>{{ '%.6f'|format(x.p_bruto) }}</td><td>{{ '%.6f'|format(x.p_bonferroni) }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  <p class="sub">Faixas centrais são percentis empíricos da distribuição nula, não intervalos de confiança do efeito real. O p-valor usa (1 + réplicas com diferença absoluta pelo menos tão extrema quanto a observada) / (1 + número de réplicas). O ajuste inclui os {{ r.familia_testes }} testes das duas métricas desta execução, não múltiplos experimentos escolhidos após examinar os resultados.</p>
+  <details class="bt-audit"><summary>Incerteza Monte Carlo dos p-valores</summary>
+    <div class="tabela-wrap bt-scroll"><table class="tabela-dados">
+      <thead><tr><th>Métrica</th><th>Contraste</th><th>Réplicas extremas</th><th>IC 95% de Wilson da proporção de cauda</th></tr></thead>
+      <tbody>{% for metrica,xs in [('Acertos',r.contrastes),('Meta',r.contrastes_meta)] %}{% for x in xs %}<tr><td>{{ metrica }}</td><td>{{ x.nome }} − {{ x.nome_referencia }}</td><td>{{ x.extremos }}/{{ r.replicas }}</td><td>{{ '%.6f'|format(x.ic95_cauda_mc[0]) }} a {{ '%.6f'|format(x.ic95_cauda_mc[1]) }}</td></tr>{% endfor %}{% endfor %}</tbody>
+    </table></div>
+    <p class="sub">Este intervalo mede somente a imprecisão da estimação da cauda pelas réplicas, sem aplicar a correção +1 nem a de Bonferroni.</p>
+  </details>
+  <h3>Cobertura temporal e qualidade do histórico</h3>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-valor">{{ r.min_concursos_nulos }}–{{ r.max_concursos_nulos }}</div><div class="stat-rotulo">Concursos avaliados por réplica (mín.–máx.)</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ '%.2f'|format(r.media_concursos_nulos) }}</div><div class="stat-rotulo">Média de concursos avaliados por réplica</div></div>
+    <div class="stat-card"><div class="stat-valor">{{ r.replicas_sem_avaliacao }}</div><div class="stat-rotulo">Réplicas sem avaliação (incluídas)</div></div>
+  </div>
+  <div class="tabela-wrap bt-scroll"><table class="tabela-dados">
+    <thead><tr><th>Exclusões observadas</th><th>Quantidade</th><th>Dados do recorte</th><th>Quantidade</th></tr></thead>
+    <tbody><tr><td>Alvo indisponível</td><td>{{ r.descartes_observados.alvo_indisponivel }}</td><td>Ausentes</td><td>{{ r.qualidade.ausentes }}</td></tr>
+      <tr><td>Treino insuficiente</td><td>{{ r.descartes_observados.treino_insuficiente }}</td><td>Incompletos</td><td>{{ r.qualidade.incompletos }}</td></tr>
+      <tr><td>Geração incompleta</td><td>{{ r.descartes_observados.geracao_incompleta }}</td><td>Completos não confirmados</td><td>{{ r.qualidade.nao_confirmados }}</td></tr>
+      <tr><td>Limite computacional</td><td>{{ r.descartes_observados.limite_execucao }}</td><td>Elegíveis pela origem</td><td>{{ r.qualidade.elegiveis }}</td></tr>
+    </tbody>
+  </table></div>
+  {% if r.concursos_legados_utilizados %}<div class="alerta alerta-aviso">{{ r.concursos_legados_utilizados }} concursos não confirmados foram utilizados no histórico observado.</div>{% endif %}
+  <div class="alerta alerta-info">P-valores pequenos indicam incompatibilidade com o modelo nulo para um protocolo pré-especificado e a estrutura de dados fixada; não comprovam previsão nem retorno financeiro. Se o perfil ou os parâmetros foram selecionados olhando o período testado, esta análise é exploratória. As réplicas repetem o protocolo completo, mas não repetem sua seleção retrospectiva.</div>
+  <details class="bt-audit"><summary>Reprodutibilidade</summary>
+    <p>Versão: {{ r.versao }} · {{ r.versao_backtest }} · sementes {{ r.parametros_backtest.semente }} / {{ r.semente_mc }}</p>
+    <p>Assinatura dos dados:</p><p class="bt-hash">{{ r.assinatura_dados }}</p>
+    <p>Assinatura do backtest observado:</p><p class="bt-hash">{{ r.assinatura_backtest }}</p>
+    <p>Assinatura da simulação:</p><p class="bt-hash">{{ r.assinatura_simulacao }}</p>
+    <p class="sub">O JSON inclui todas as diferenças sob a hipótese nula e quantidades avaliadas por réplica. A reprodução exige a mesma versão, ambiente, banco e configuração.</p>
+  </details>
+</div>
+{% endif %}
